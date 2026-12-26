@@ -1,0 +1,7 @@
+== feature columns that change when later data is removed (visible rows only) ==
+none
+
+== signal detectors whose past signals change when later data is removed ==
+none
+
+43 detectors x 3 days x 6 cuts checked

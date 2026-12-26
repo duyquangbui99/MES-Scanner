@@ -1,15 +1,14 @@
 # Entry-rule search, round 2
 
-rules tried in earlier rounds: 5 | config `308c8b800da2` | discovery < 2024-01-01 <= validation | holdout untouched
+5-minute bars | rules tried before this round: 5, including it: 10 | validation range at 99.50% confidence (Bonferroni) | config `308c8b800da2` | discovery < 2024-01-01 <= validation | holdout untouched
 
-| rule       |   signals |   n_dis |   win_dis |   exp_dis |   pf_dis |   n_val |   win_val |   exp_val |   pf_val |   val_exp_low | win70_both   | qualifies   |
-|:-----------|----------:|--------:|----------:|----------:|---------:|--------:|----------:|----------:|---------:|--------------:|:-------------|:------------|
-| pd_break   |      1547 |    1045 |     0.403 |    -0.889 |    0.791 |     502 |     0.378 |    -0.902 |    0.827 |        -1.872 | False        | False       |
-| ema_cross  |      5187 |    3569 |     0.395 |    -1.046 |    0.753 |    1612 |     0.411 |    -0.879 |    0.832 |        -1.388 | False        | False       |
-| inside_bar |      6163 |    4055 |     0.395 |    -1.19  |    0.739 |    2103 |     0.4   |    -1.776 |    0.686 |        -2.365 | False        | False       |
-| failed_orb |      1251 |     826 |     0.429 |    -1.44  |    0.69  |     425 |     0.438 |    -1.649 |    0.702 |        -2.765 | False        | False       |
-| gap_fade   |       845 |     610 |     0.459 |    -1.092 |    0.771 |     235 |     0.511 |    -0.216 |    0.961 |        -1.832 | False        | False       |
+| rule       |   signals |   n_dis |   win_dis |   exp_dis |   pf_dis |   n_val |   win_val |   exp_val |   pf_val |   val_low_95 |   val_low_adj | qualifies   |
+|:-----------|----------:|--------:|----------:|----------:|---------:|--------:|----------:|----------:|---------:|-------------:|--------------:|:------------|
+| pd_break   |      1539 |    1037 |     0.397 |    -0.997 |    0.769 |     502 |     0.38  |    -0.892 |    0.829 |       -1.799 |        -2.332 | False       |
+| ema_cross  |      5156 |    3551 |     0.396 |    -1.04  |    0.755 |    1604 |     0.411 |    -0.882 |    0.832 |       -1.397 |        -1.58  | False       |
+| inside_bar |      6128 |    4035 |     0.395 |    -1.189 |    0.74  |    2092 |     0.401 |    -1.766 |    0.688 |       -2.367 |        -2.622 | False       |
+| failed_orb |      1731 |    1162 |     0.45  |    -1.157 |    0.741 |     569 |     0.429 |    -1.804 |    0.677 |       -2.725 |        -3.157 | False       |
+| gap_fade   |       842 |     608 |     0.459 |    -1.097 |    0.771 |     234 |     0.509 |    -0.298 |    0.946 |       -1.835 |        -2.511 | False       |
 
-- win rate >= 70% in both periods (the win-rate test alone): 0 of 5
-- qualifies (win rate >= 70% AND net expectancy > 0 in both periods AND validation 95% range above zero): 0 of 5
-- rules tried so far including this round: 10
+- qualifies (net expectancy > 0 in both periods, at least 150 trades in each, validation range above zero at the adjusted level): 0 of 5
+- positive in discovery: 0 of 5; positive in both periods: 0

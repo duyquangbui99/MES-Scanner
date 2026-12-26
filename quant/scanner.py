@@ -1,0 +1,192 @@
+"""Scanner snapshot (Phase C, research only): what the scanner would report at a moment, from the 1-minute bars before it.
+
+It reports, and only reports: the expected price range over the next 15, 30 and 60 minutes with an 80% interval, the current volatility regime,
+how much to trust the forecast, the market's conditions, and whether a VALIDATED setup exists. It never issues BUY or SELL: a directional alert
+needs a setup in config/validated_setups.yaml whose pre-registered out-of-sample test passed, and none has. It never places orders and has no
+broker connection.
+
+Parity: every number comes from the same code the research used (quant/features.py, quant/volmodel.py, the frozen models in models/vol_v2).
+The volatility features are built by the registered `volmodel.build_vol_frame`, which also builds targets and so needs the next hour of bars;
+the scanner gives it a flat placeholder hour after `at`. That cannot change the forecast because no feature reads the future (tests/test_volmodel.py
+and tests/test_scanner.py cut the data and check), and the placeholder never reaches the report.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from quant import calendar as cal
+from quant import features as qf
+from quant import research as rs
+from quant import rules as qr
+from quant import volmodel as vm
+
+ROOT = Path(__file__).resolve().parents[1]
+CT = "America/Chicago"
+MODEL_DIR = ROOT / "models" / "vol_v2"
+REGISTRY = ROOT / "config" / "validated_setups.yaml"
+EVENTS = ROOT / "config" / "news_events.yaml"
+LOG = ROOT / "experiments" / "log.jsonl"
+STALE_MINUTES = 2
+REGIME = {0: "low", 1: "normal", 2: "high"}
+
+
+def load_models(model_dir: Path = MODEL_DIR) -> dict:
+    """The frozen forecasts of pre-registration v2: {(horizon, model): (model, (interval low, interval high))}."""
+    from catboost import CatBoostRegressor
+
+    meta = json.loads((model_dir / "models.json").read_text())
+    out = {}
+    for h, by in meta["horizons"].items():
+        for name, e in by.items():
+            if "file" in e:
+                m = vm.Boost(e["cols"])
+                m.model = CatBoostRegressor()
+                m.model.load_model(str(model_dir / e["file"]))
+            else:
+                m = vm.Linear(e["cols"])
+                m.beta = np.array(e["beta"])
+            out[(int(h), name)] = (m, tuple(e["interval"]))
+    return out
+
+
+def forecast_policy(log: Path = LOG) -> tuple[str, str]:
+    """Which forecast the scanner shows, as pre-registration v2 decided: CatBoost only if both hypotheses passed; HAR-style otherwise."""
+    rows = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+    res = [r for r in rows if r["name"].startswith("prereg:vol_model_v2:result:")]
+    if not res:
+        return "HAR-style", "provisional: pre-registration v2 not yet judged (needs 250 fresh sessions)"
+    v = res[-1]["results"]
+    if v.get("H1 usable forecast") and v.get("H2 beats HAR-style"):
+        return "CatBoost", "validated by pre-registration v2 (H1 and H2 passed)"
+    if v.get("H1 usable forecast"):
+        return "HAR-style", "pre-registration v2: forecasts usable, CatBoost did not beat HAR-style"
+    return "HAR-style", "UNVALIDATED: pre-registration v2 found the forecast unusable; shown for research only"
+
+
+def validated_setups(registry: Path = REGISTRY, log: Path = LOG) -> tuple[list[dict], list[str]]:
+    """Setups allowed to raise directional alerts: status 'validated' AND a logged pre-registration result it names that passed.
+    Returns (allowed, reasons each listed setup was refused)."""
+    reg = (yaml.safe_load(registry.read_text()) or {}).get("setups") or [] if registry.exists() else []
+    rows = {r["name"]: r for r in ((json.loads(l) for l in log.read_text().splitlines()) if log.exists() else [])}
+    ok, refused = [], []
+    for s in reg:
+        ev = rows.get(s.get("evidence", ""))
+        if s.get("status") != "validated":
+            refused.append(f"{s.get('name')}: status is {s.get('status')!r}, not 'validated'")
+        elif ev is None:
+            refused.append(f"{s.get('name')}: its evidence {s.get('evidence')!r} is not in the experiment log")
+        elif ev["results"].get("verdict") not in ("SUPPORTED", "PASSED"):
+            refused.append(f"{s.get('name')}: its pre-registered test did not pass")
+        else:
+            ok.append(s)
+    return ok, refused
+
+
+def _with_placeholder_hour(cut: pd.DataFrame, at: pd.Timestamp) -> pd.DataFrame:
+    last = cut.iloc[-1]
+    idx = pd.date_range(at, periods=vm.HORIZONS[-1] + 1, freq="1min")
+    pad = pd.DataFrame({"o": last["c"], "h": last["c"], "l": last["c"], "c": last["c"], "v": 1.0, "contract": last["contract"],
+                        "segment": last["segment"], "trading_day": last["trading_day"], "degraded": False}, index=idx)
+    pad.index.name = cut.index.name
+    return pd.concat([cut, pad[cut.columns.intersection(pad.columns)]])
+
+
+def snapshot(bars: pd.DataFrame, at, cfg, models: dict | None = None) -> dict:
+    """Everything the scanner would show at `at` (rounded down to a 5-minute close), computed from the bars before it only."""
+    at = pd.Timestamp(at)
+    at = (at.tz_localize(CT) if at.tz is None else at).tz_convert("UTC").floor("5min")
+    cut = bars[bars.index < at]
+    if cut.empty:
+        raise ValueError("no data before the requested time")
+    models = models or load_models()
+    day = cut["trading_day"].iloc[-1]
+    mod = int(qf.minute_of_day(pd.DatetimeIndex([at]))[0])
+    halt = int(cal.halt_minute([day])[0])
+    age = (at - cut.index[-1]).total_seconds() / 60 - 1  # minutes since the last bar closed
+
+    f5 = rs.add_research_columns(qr.add_columns(qf.build_features(cut, cfg, 5), 5))
+    now = f5[f5["avail"] == at]
+    row5 = now.iloc[-1] if len(now) else None
+
+    policy, why = forecast_policy()
+    forecast, notes = {}, []
+    if not (vm.FIRST_DECISION <= mod < int(cal.entry_until_minute([day], cfg.session.entry_until_min, cfg.session.flat_by_min)[0])):
+        notes.append("outside the forecast model's hours (8:35 CT to an hour before flat-by): no forecast")
+    else:
+        frame = vm.build_vol_frame(_with_placeholder_hour(cut, at), cfg, EVENTS)
+        r = frame[frame["avail"] == at]
+        if r.empty:
+            if row5 is not None and bool(row5["degraded_day"]):
+                notes.append("the data vendor marks this day as degraded: no forecast")
+            else:
+                notes.append("the forecast's inputs are not all known yet (a new contract or too little history)")
+        else:
+            for h in vm.HORIZONS:
+                pts = {}
+                for name in ("HAR-style", "CatBoost", "time-of-day average"):
+                    m, (qlo, qhi) = models[(h, name)]
+                    cols = m.cols if isinstance(m, vm.Linear) else vm.features_for(h)
+                    if isinstance(m, vm.Linear) and r[cols].isna().any(axis=1).iloc[0]:
+                        continue
+                    p = float(m.predict(r)[0])
+                    pts[name] = {"range": round(float(np.exp(p)), 2), "low": round(float(np.exp(p + qlo)), 2), "high": round(float(np.exp(p + qhi)), 2)}
+                if policy in pts:
+                    usual = pts.get("time-of-day average", {}).get("range")
+                    forecast[f"{h}m"] = {**pts[policy], "model": policy, "usual for this time": usual,
+                                         "vs usual": round(pts[policy]["range"] / usual, 2) if usual else None,
+                                         "research comparison": {k: v["range"] for k, v in pts.items() if k != policy}}
+
+    conditions = {}
+    if row5 is not None:
+        atr = float(row5["atr"]) if pd.notna(row5["atr"]) else np.nan
+        lv = {k: (None if pd.isna(row5[k]) else float(row5[k])) for k in ("pdh", "pdl", "onh", "onl", "or_high", "or_low")}
+        conditions = {"price": float(row5["c"]), "contract": str(row5["contract"]), "atr_5m": round(atr, 2),
+                      "vwap": round(float(row5["vwap"]), 2), "from_vwap_atr": round(float((row5["c"] - row5["vwap"]) / atr), 2) if atr == atr else None,
+                      "levels": lv, "gap_pct": None if pd.isna(row5["gap"]) else round(float(row5["gap"] / row5["prev_rth_close"] * 100), 2),
+                      "trend_15m": {1: "rising", -1: "falling", 0: "flat"}.get(int(np.sign(row5["ema_slope3"])), "unknown") if pd.notna(row5["ema_slope3"]) else "unknown",
+                      "relative_volume": None if pd.isna(row5["rel_vol"]) else round(float(row5["rel_vol"]), 2)}
+    macro = vm.macro_days(EVENTS)
+    today = [k.upper() for k in ("fomc", "cpi", "nfp") if day in macro[k]]
+    if "FOMC" in today and policy != "CatBoost" and vm.FOMC_MINUTE - vm.HORIZONS[-1] <= mod < vm.FOMC_MINUTE and forecast:
+        notes.append(f"FOMC statement at 13:00 CT falls inside the forecast window; the {policy} forecast does not account for it "
+                     "(only the research CatBoost model has the calendar)")
+    regime = REGIME.get(int(row5["vol_bucket"]), "unknown") if row5 is not None and row5["vol_bucket"] >= 0 else "unknown"
+    allowed, refused = validated_setups()
+    return {
+        "at": at.tz_convert(CT).strftime("%Y-%m-%d %H:%M %Z"), "trading_day": str(day.date()),
+        "session": {"minutes_to_halt": halt - mod, "early_close": bool(halt < qf.RTH_CLOSE), "halt": f"{halt // 60}:{halt % 60:02d} CT"},
+        "data": {"last_bar_age_minutes": round(age, 1), "stale": bool(age > STALE_MINUTES)},
+        "expected_range": forecast, "forecast_model": {"model": policy, "status": why},
+        "volatility_regime": {"label": regime, "atr_vs_usual": None if row5 is None or pd.isna(row5["atr_rel"]) else round(float(row5["atr_rel"]), 2)},
+        "conditions": conditions, "macro_today": today,
+        "setups": {"validated": [s["name"] for s in allowed], "refused": refused,
+                   "directional_alerts": "enabled for the validated setups only" if allowed else "disabled: no setup has independently validated directional expectancy"},
+        "notes": notes + (["DATA STALE: the last bar is more than 2 minutes old; do not trust this snapshot"] if age > STALE_MINUTES else []),
+    }
+
+
+def render(s: dict) -> str:
+    """Plain text for a terminal or a notification: information only, never an instruction to trade."""
+    L = [f"MES scanner snapshot {s['at']} (trading day {s['trading_day']})"]
+    for n in s["notes"]:
+        L.append(f"! {n}")
+    for h, f in s["expected_range"].items():
+        other = ", ".join(f"{k} {v}" for k, v in f["research comparison"].items() if k != "time-of-day average")
+        L.append(f"Expected range next {h}: {f['range']} pts (80%: {f['low']}-{f['high']}), {f['vs usual']}x the usual for this time [{f['model']}]"
+                 + (f"; research: {other}" if other else ""))
+    L.append(f"Forecast model: {s['forecast_model']['model']} ({s['forecast_model']['status']})")
+    L.append(f"Volatility regime: {s['volatility_regime']['label']} (ATR {s['volatility_regime']['atr_vs_usual']}x its usual for this time)")
+    c = s["conditions"]
+    if c:
+        L.append(f"Price {c['price']} {c['contract']}, {c['from_vwap_atr']} ATR from VWAP {c['vwap']}, 15m trend {c['trend_15m']}, volume {c['relative_volume']}x usual, gap {c['gap_pct']}%")
+        L.append("Levels: " + ", ".join(f"{k} {v}" for k, v in c["levels"].items() if v is not None))
+    L.append(f"Session: halts {s['session']['halt']} ({s['session']['minutes_to_halt']} min){', EARLY CLOSE' if s['session']['early_close'] else ''}"
+             + (f"; scheduled today: {', '.join(s['macro_today'])}" if s["macro_today"] else ""))
+    L.append(f"Setups: {s['setups']['directional_alerts']}")
+    return "\n".join(L)

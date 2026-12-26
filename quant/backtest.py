@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from quant import calendar as cal
 from quant import features as qf
 from quant.config import ROOT
 
@@ -43,6 +44,7 @@ class Tape:
     c: list
     day: list
     mod: list  # minute of the Chicago day, for the flat-by time
+    halt: list  # minute the session halts on each bar's day (quant/calendar.py): earlier on an early-close day
 
     @classmethod
     def from_bars(cls, bars: pd.DataFrame, minute_from: int = qf.RTH_OPEN, minute_to: int = 16 * 60) -> Tape:
@@ -51,7 +53,7 @@ class Tape:
         b = bars[(mod >= minute_from) & (mod < minute_to)]
         t = ns(b.index)
         return cls(t, t.tolist(), b["o"].tolist(), b["h"].tolist(), b["l"].tolist(), b["c"].tolist(), ns(b["trading_day"]).tolist(),
-                   qf.minute_of_day(b.index).tolist())
+                   qf.minute_of_day(b.index).tolist(), cal.halt_minute(b["trading_day"]).tolist())
 
     def lookup(self, decision_ns: int, day_ns: int) -> int:
         """Index of the 1-minute bar opening exactly at the decision time on that trading day, else -1."""
@@ -87,7 +89,7 @@ def simulate(tape: Tape, i0: int, side: int, atr: float, cfg, slip_mult: float =
         if reward <= 0 or (min_rr is not None and reward < min_rr * risk):
             return None
     deadline = tape.t[i0] + max_hold * NS_MIN
-    flat = cfg.session.flat_by_min  # never carried past the session's flat-by time (3 PM CT)
+    flat = min(cfg.session.flat_by_min, tape.halt[i0])  # never carried past the flat-by time (3 PM CT), or the halt of a short session
     day, n = tape.day[i0], len(tape.t)
     both, last, exit_i, reason, fill = False, i0, i0, "eod", None
     i = i0

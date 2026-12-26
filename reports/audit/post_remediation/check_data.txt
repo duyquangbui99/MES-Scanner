@@ -1,0 +1,32 @@
+
+================ MES: 2019-05-07 -> 2026-03-24 ================
+sessions whose first bar is stamped exactly 17:00 CT: 99.9%; 17:01: 0.0%; other: 0.1%
+days whose first RTH bar is stamped 8:30 CT: 100.0%
+bars in the 4-5 PM CT maintenance hour: 3 ([2020])
+grid days 1776: days with missing minutes at 8:30 that bfill fills FROM THE FUTURE: 0 (slots filled: 0, worst 0 min)
+early-close days (no trade from 15:00 CT; the grid carries the last price flat to 16:00): 61
+   e.g. 2019-05-27 (last 11:59), 2019-07-03 (last 12:14), 2019-07-04 (last 11:59), 2019-09-02 (last 11:59), 2019-11-28 (last 11:59), 2019-11-29 (last 12:14)
+real 1-minute bars per grid slot 8:30-15:00: 97.2% of the 8:30-16:00 grid on average
+candidate entries (8:30-14:00 decisions): 111,921; entry price taken from the FUTURE by bfill: 0; 60-minute window running past the day's last trade (flat-filled): 0 (0.00%)
+rolls: 28; days where the chosen contract was not that day's volume leader: 28 (its volume share on those days: median 35%, min 18%)
+trading days that contain two contracts (a roll mid-session): 0
+1-minute range 8:30-14:00, in ticks: median 8, 90th pct 19
+   range of the entry minute after thrust_bar: median 16 ticks, 90th pct 37
+   range of the entry minute after opening_gap: median 13 ticks, 90th pct 28
+   range of the entry minute after sweep_reversal: median 10 ticks, 90th pct 24
+
+================ ES: 2010-06-07 -> 2019-05-06 ================
+sessions whose first bar is stamped exactly 17:00 CT: 99.4%; 17:01: 0.0%; other: 0.6%
+days whose first RTH bar is stamped 8:30 CT: 100.0%
+bars in the 4-5 PM CT maintenance hour: 24654 ([2010, 2011, 2012, 2013, 2014, 2015])
+grid days 2281: days with missing minutes at 8:30 that bfill fills FROM THE FUTURE: 0 (slots filled: 0, worst 0 min)
+early-close days (no trade from 15:00 CT; the grid carries the last price flat to 16:00): 62
+   e.g. 2010-07-05 (last 10:29), 2010-09-06 (last 10:29), 2010-11-25 (last 10:29), 2010-11-26 (last 12:14), 2011-01-17 (last 10:29), 2011-02-21 (last 10:29)
+real 1-minute bars per grid slot 8:30-15:00: 94.8% of the 8:30-16:00 grid on average
+candidate entries (8:30-14:00 decisions): 144,665; entry price taken from the FUTURE by bfill: 0; 60-minute window running past the day's last trade (flat-filled): 0 (0.00%)
+rolls: 36; days where the chosen contract was not that day's volume leader: 2 (its volume share on those days: median 49%, min 49%)
+trading days that contain two contracts (a roll mid-session): 0
+1-minute range 8:30-14:00, in ticks: median 3, 90th pct 7
+   range of the entry minute after thrust_bar: median 5 ticks, 90th pct 12
+   range of the entry minute after opening_gap: median 5 ticks, 90th pct 10
+   range of the entry minute after sweep_reversal: median 4 ticks, 90th pct 8

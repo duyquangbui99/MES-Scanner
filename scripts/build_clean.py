@@ -37,7 +37,7 @@ def main() -> None:
         print(f"rolls {r['rolls']['count']}, largest gap {r['rolls']['largest_abs_gap']} pts, rolls without a common minute {r['rolls']['missing_gap']}")
         print(f"duplicates {q['duplicate_times']}, bad prices {q['bad_prices']}, price range {q['price_range']}")
         print(f"minutes/day p10/p50/p90 {q['minutes_per_day']} | short days (<600 min) {len(q['short_days_under_600_minutes'])} | opens after 17:15 CT {len(q['days_opening_after_17_15_ct'])}")
-        print(f"gaps > limit: {q['gaps_over_limit']} | degraded days in data: {q['degraded_days_in_data']} | skipped days {len(r['days_skipped_no_front_bars'])}")
+        print(f"gaps > limit: {q['gaps_over_limit']} | degraded days in data: {q['degraded_days_in_data']} | days off the roll rule {len(r['days_off_the_rule'])}")
         for y, v in q["by_year"].items():
             print(f"  {y}: {v['days']} days, {v['mean_minutes']} min/day, {v['gaps']} gaps")
         print(f"report: data/clean/{root}_report.json")

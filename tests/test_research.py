@@ -5,10 +5,12 @@ import pytest
 from quant import research as rs
 
 
-def grid_from(O, H, L):
+def grid_from(O, H, L, first=0, end=None):
     g = rs.Grid.__new__(rs.Grid)
     g.O, g.H, g.L = np.asarray(O, float), np.asarray(H, float), np.asarray(L, float)
     g.days = pd.Index(pd.to_datetime(["2026-03-02"] * len(g.O)) + pd.to_timedelta(np.arange(len(g.O)), unit="D"))
+    g.first_slot = np.full(len(g.O), first)
+    g.end_slot = np.full(len(g.O), rs.DAY_LEN if end is None else end)
     return g
 
 
@@ -47,6 +49,30 @@ def test_first_passage_codes_for_down_first_and_both_in_one_bar():
 def test_a_window_that_does_not_fit_the_day_is_refused():
     with pytest.raises(AssertionError):
         rs.outcomes(ramp_grid(), np.array([0]), np.array([rs.DAY_LEN - 30]))
+
+
+def test_the_grid_never_fills_from_the_future_and_drops_windows_outside_the_session():
+    idx = pd.date_range("2026-03-03 08:30", periods=450, freq="1min", tz="America/Chicago").tz_convert("UTC")
+    p = 100 + 0.1 * np.arange(450)
+    bars = pd.DataFrame({"o": p, "h": p + 0.1, "l": p - 0.05, "c": p + 0.05}, index=idx)
+    bars["trading_day"] = pd.Timestamp("2026-03-03")
+    late_start = bars.drop(bars.index[:3])                                   # no trades 8:30-8:32
+    g = rs.Grid(late_start)
+    assert np.isnan(g.O[0, :3]).all() and g.first_slot[0] == 3               # left empty, not back-filled with 8:33's price
+    rows = pd.DataFrame({"trading_day": [pd.Timestamp("2026-03-03")] * 3, "decision_mod": [510, 513, 840]})
+    out = rs.with_outcomes(rows, g)
+    assert out["decision_mod"].tolist() == [513, 840] and out.attrs["dropped_outside_session"] == 1
+
+
+def test_an_early_close_day_ends_the_grid_at_the_halt():
+    idx = pd.date_range("2026-11-27 08:30", periods=225, freq="1min", tz="America/Chicago").tz_convert("UTC")  # the day after Thanksgiving
+    p = np.full(225, 100.0)
+    bars = pd.DataFrame({"o": p, "h": p, "l": p, "c": p}, index=idx)
+    bars["trading_day"] = pd.Timestamp("2026-11-27")
+    g = rs.Grid(bars)
+    assert g.end_slot[0] == 12 * 60 + 15 - rs.DAY_OPEN                       # halts 12:15 CT
+    rows = pd.DataFrame({"trading_day": [pd.Timestamp("2026-11-27")] * 2, "decision_mod": [660, 680]})  # 11:00 fits, 11:20 would run past 12:15
+    assert rs.with_outcomes(rows, g)["decision_mod"].tolist() == [660]
 
 
 def test_the_grid_carries_a_missing_minute_forward_as_a_flat_bar():
@@ -133,6 +159,7 @@ def synthetic_pool(days=250, seed=0):
     rows = pd.DataFrame({"trading_day": np.repeat(g.days, 67), "decision_mod": rs.DAY_OPEN + m})
     rows["time_bucket"] = m // 30
     rows["vol_bucket"], rows["trend_sign"] = rng.integers(0, 3, len(rows)), rng.integers(-1, 2, len(rows))
+    rows["atr_rel"] = rng.lognormal(0, 0.3, len(rows))
     pool = rs.with_outcomes(rows, g)
     pool["key"] = rs.strata_key(pool["time_bucket"], pool["vol_bucket"], pool["trend_sign"])
     return pool
@@ -167,13 +194,33 @@ def test_an_event_with_a_planted_edge_is_found():
     assert t.loc["ret_1", "p"] > 0.01              # nothing planted at one minute
 
 
-def test_random_baseline_draws_center_on_the_stratum_mean():
+def test_random_baseline_draws_center_on_the_matched_baseline():
     pool = synthetic_pool(days=120, seed=4)
     ev = pool.sample(500, random_state=1).copy()
     ev["side"] = 1
     draws = rs.random_baseline_draws(ev, pool, reps=300)
-    expected = pool.groupby("key")["ret_30"].mean().reindex(ev["key"]).mean()
+    expected = rs.attach_baseline(ev, rs.baseline_table(pool))["b_x_ret_30"].mean()
     assert draws["x_ret_30"].mean() == pytest.approx(expected, abs=0.1)
+
+
+def test_the_baseline_can_leave_the_event_out_and_matches_on_finer_volatility():
+    pool = synthetic_pool(days=600, seed=9)  # about 120 random entries per finer stratum, so none falls back
+    pool["ret_30"] = pool["ret_30"] + 3.0 * (pool["atr_rel"] > np.quantile(pool["atr_rel"], 0.9))  # the most volatile tenth drifts up
+    ev = pool[pool["atr_rel"] > np.quantile(pool["atr_rel"], 0.9)].sample(300, random_state=2).copy()
+    ev["side"] = 1
+    coarse_only = rs.attach_baseline(ev, {**rs.baseline_table(pool), "edges": np.array([np.inf] * 9)})  # every row in one decile: coarse
+    fine = rs.attach_baseline(ev, rs.baseline_table(pool))
+    assert (fine["x_ret_30"] - fine["b_x_ret_30"]).mean() == pytest.approx(0, abs=0.3)      # the decile baseline sees the same drift
+    assert (coarse_only["x_ret_30"] - coarse_only["b_x_ret_30"]).mean() > 1.5               # three buckets cannot, and invent an effect
+    mask = np.zeros(len(pool), bool)
+    mask[pool.index.get_indexer(ev.index)] = True
+    out = rs.baseline_table(pool, exclude=mask)
+    assert out[1]["fine_n"].sum() == len(pool) - len(ev)                                    # the events are not in their own baseline
+
+
+def test_clusters_are_whole_weeks():
+    days = pd.to_datetime(["2026-03-02", "2026-03-06", "2026-03-09", "2026-03-13", "2026-03-16"])
+    assert rs.cluster_codes(days).tolist() == [0, 0, 1, 1, 2] and rs.cluster_codes(days, "day").tolist() == [0, 1, 2, 3, 4]
 
 
 # --- volatility expansion ----------------------------------------------------------------------------------------------------------

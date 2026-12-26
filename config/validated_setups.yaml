@@ -1,0 +1,16 @@
+# Setups allowed to raise DIRECTIONAL alerts in the scanner (quant/scanner.py: validated_setups).
+#
+# A setup is listed here only after ALL of:
+#   1. it was defined and frozen in a pre-registration (preregistration/*.md) before its evaluation data existed;
+#   2. its pre-registered test on data never used to build or choose it passed, net of realistic costs (measured, not assumed);
+#   3. that result is in experiments/log.jsonl, and `evidence` below names that log entry exactly.
+# The scanner checks 3 itself and refuses anything else. Edit status only to "validated", "suspended" or "retired".
+#
+# Format:
+#   - name: some_setup
+#     status: validated
+#     evidence: "prereg:some_setup_v1:result:forward-1"
+#     preregistration: preregistration/some_setup_v1.md
+#
+# Nothing has passed. 40+ rules, five trader-specified rules and eight researched events all failed out of sample (reports/).
+setups: []

@@ -76,7 +76,7 @@ def breakdown_cells(eb, period):
 def main() -> None:
     cfg = qc.load(ROOT / "config" / "baseline_points.yaml")
     cost = 2 * cfg.costs.slippage_ticks * cfg.instrument.tick  # slippage round trip, in points; commission is added separately
-    code_sha = hashlib.sha256(((ROOT / "quant" / "events.py").read_text() + (ROOT / "quant" / "research.py").read_text()).encode()).hexdigest()[:10]
+    code_sha = hashlib.sha256("".join((ROOT / p).read_text() for p in ("quant/events.py", "quant/research.py", "scripts/run_research.py")).encode()).hexdigest()[:10]
     OUT.mkdir(parents=True, exist_ok=True)
     data, tables, pools, counts = {}, {}, {}, {}
     for ds in ("MES", "ES"):
@@ -92,7 +92,12 @@ def main() -> None:
     tests, cells, per_period = [], [], {}
     for period, (ds, lo, hi) in PERIODS.items():
         ev_p, pool_p = in_period(tables[ds], lo, hi), in_period(pools[ds], lo, hi)
-        eb = rs.attach_baseline(ev_p, rs.baseline_table(pool_p)).reset_index(drop=True)
+        parts = []
+        for event, e in ev_p.groupby("event"):
+            mine = set(zip(e["trading_day"], e["decision_mod"]))  # this event's own bars are not part of its own baseline (finding 8)
+            exclude = np.fromiter(((d, m) in mine for d, m in zip(pool_p["trading_day"], pool_p["decision_mod"])), bool, len(pool_p))
+            parts.append(rs.attach_baseline(e, rs.baseline_table(pool_p, exclude=exclude)))
+        eb = pd.concat(parts).sort_values(["decision", "event"], kind="stable").reset_index(drop=True)
         per_period[period] = (eb, pool_p)
         for event, g in eb.groupby("event"):
             if len(g) < MIN_EVENTS:
@@ -115,7 +120,7 @@ def main() -> None:
     # ---- log every test (and the exploratory count) once per (test, config, code version)
     log = ROOT / "experiments" / "log.jsonl"
     seen = {(r["name"], r["config_sha"], r["data"].get("code")) for r in (json.loads(l) for l in log.read_text().splitlines())} if log.exists() else set()
-    sig = {"code": code_sha, "mes_last_day": str(data["MES"]["trading_day"].max().date()), "es_last_day": str(data["ES"]["trading_day"].max().date())}
+    sig = {"code": code_sha, "note": "re-analysis of the same 88 hypotheses per period after the audit remediation, not new hypotheses", "mes_last_day": str(data["MES"]["trading_day"].max().date()), "es_last_day": str(data["ES"]["trading_day"].max().date())}
     for r in T.itertuples():
         name = f"research:{r.period}:{r.event}:{r.test}"
         if (name, cfg.sha, code_sha) not in seen:
@@ -128,7 +133,9 @@ def main() -> None:
          "**Assumption to check:** the request referred to 'the eight market events listed above' but the list did not arrive with the message. The eight are the five patterns specified "
          "earlier (sweep reversal, EMA 34 pullback, VWAP band rejection, FVG retest, previous-day break and retest) plus the opening-range breakout, the opening gap (>= 0.3%) "
          "and the thrust bar. Events are a registry in `quant/events.py`: replace any of them and rerun.", "",
-         f"Entry reference: the open of the 1-minute bar after the event candle closes; decisions 8:30-14:00 CT. Costs: {cost:.2f} pt slippage round trip (1 tick each way), commission shown "
+         "Baseline: random 5-minute closes in the same half-hour, relative-ATR decile (three buckets where a decile has under 30) and 15m trend sign, "
+         "EXCLUDING the event's own bars; 95% ranges and p-values resample whole weeks. "
+         f"Entry reference: the open of the 1-minute bar after the event candle closes; decisions 8:30-14:00 CT (earlier on early-close days). Costs: {cost:.2f} pt slippage round trip (1 tick each way), commission shown "
          f"separately ({MES_COMMISSION} pt for MES). Points per contract. code `{code_sha}`, config `{cfg.sha}`. MES holdout (after 2026-03-24) never loaded.", "",
          "## Events found", ""]
     ct = pd.DataFrame({p: per_period[p][0].groupby("event").size() for p in PERIODS}).fillna(0).astype(int)
@@ -170,7 +177,9 @@ def main() -> None:
     disc_eb, disc_pool = per_period[disc]
     rows = []
     for event, g in disc_eb.groupby("event"):
-        draws = rs.random_baseline_draws(g.reset_index(drop=True), disc_pool)
+        mine = set(zip(g["trading_day"], g["decision_mod"]))
+        others = disc_pool[[(d, m) not in mine for d, m in zip(disc_pool["trading_day"], disc_pool["decision_mod"])]]
+        draws = rs.random_baseline_draws(g.reset_index(drop=True), others)
         for h in (5, 15, 30, 60):
             col = f"x_ret_{h}"
             rows.append({"event": event, "horizon": h, "events": len(g), "event mean": g[col].mean(), "random mean": draws[col].mean(), "random sd": draws[col].std(), "percentile vs random": float((draws[col] <= g[col].mean()).mean())})

@@ -1,0 +1,22 @@
+
+================ MES discovery: 28,072 events, 75,701 random-entry candidates ================
+strata used by events: 66 of 66; pool rows behind an event's baseline: median 1493, events with < 30 behind them: 0.0%, with none: 0.0%
+random pool rows that are themselves an event: 31.3%
+placebo false-positive rate at p<0.05 (150 sets of 600 random entries): ret_1 5%, ret_3 8%, ret_5 6%, ret_10 7%, ret_15 6%, ret_30 9%, ret_60 5%, fp_2 4%, fp_5 7%, fp_10 8%, fp_20 4%; range ratio 4%
+thrust_bar   n= 589 | expansion vs 3-bucket baseline +20% [+11%,+30%] | random bar SAME DAY +8% [-1%,+19%] | vs ATR-decile baseline +15% [+6%,+24%] | in top ATR decile: 33%
+opening_gap  n= 639 | expansion vs 3-bucket baseline +15% [+11%,+20%] | random bar SAME DAY +10% [+4%,+15%] | vs ATR-decile baseline +15% [+10%,+20%] | in top ATR decile: 13%
+
+================ MES validation: 13,965 events, 36,219 random-entry candidates ================
+strata used by events: 66 of 66; pool rows behind an event's baseline: median 644, events with < 30 behind them: 0.0%, with none: 0.0%
+random pool rows that are themselves an event: 32.3%
+placebo false-positive rate at p<0.05 (150 sets of 600 random entries): ret_1 6%, ret_3 3%, ret_5 7%, ret_10 6%, ret_15 5%, ret_30 4%, ret_60 6%, fp_2 7%, fp_5 5%, fp_10 7%, fp_20 4%; range ratio 4%
+thrust_bar   n= 333 | expansion vs 3-bucket baseline +31% [+13%,+53%] | random bar SAME DAY +7% [-4%,+19%] | vs ATR-decile baseline +25% [+11%,+41%] | in top ATR decile: 26%
+opening_gap  n= 250 | expansion vs 3-bucket baseline +12% [+4%,+21%] | random bar SAME DAY +10% [+1%,+21%] | vs ATR-decile baseline +12% [+4%,+19%] | in top ATR decile: 13%
+
+================ ES 2010-19: 51,100 events, 144,664 random-entry candidates ================
+strata used by events: 66 of 66; pool rows behind an event's baseline: median 3045, events with < 30 behind them: 0.0%, with none: 0.0%
+random pool rows that are themselves an event: 30.6%
+thrust_bar   n=1185 | expansion vs 3-bucket baseline +12% [+6%,+18%] | random bar SAME DAY +8% [+3%,+13%] | vs ATR-decile baseline +9% [+4%,+15%] | in top ATR decile: 26%
+opening_gap  n= 962 | expansion vs 3-bucket baseline +17% [+13%,+22%] | random bar SAME DAY +13% [+9%,+18%] | vs ATR-decile baseline +16% [+12%,+20%] | in top ATR decile: 12%
+
+experiment log: 1675 entries: {'baseline': 3, 'baseline_frictionless_diagnostic': 1, 'rule': 38, 'confirm': 12, 'user': 30, 'research': 1589, 'prereg': 2}
