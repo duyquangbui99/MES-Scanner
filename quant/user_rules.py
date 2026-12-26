@@ -51,7 +51,8 @@ def sweep_reversal(f: pd.DataFrame, cfg=None) -> pd.DataFrame:
     for day, g in f[f["rth"]].groupby("trading_day", sort=False):
         h, l, c, pc, avail, atr, seg = (g[k].to_numpy() for k in ("h", "l", "c", "pc", "avail", "atr", "segment"))
         for name in ("pdl", "onl", "pdh", "onh"):
-            level = g[name].iloc[0]
+            known = g[name].dropna()  # the day's level once it exists (the opening range only from 9:00)
+            level = known.iloc[0] if len(known) else np.nan
             if np.isnan(level):
                 continue
             long = name in ("pdl", "onl")
@@ -158,7 +159,8 @@ def pd_breakout_retest(f: pd.DataFrame, cfg=None) -> pd.DataFrame:
     for day, g in f[f["rth"]].groupby("trading_day", sort=False):
         h, l, c, pc, avail, atr, seg = (g[k].to_numpy() for k in ("h", "l", "c", "pc", "avail", "atr", "segment"))
         for name, up in (("pdh", True), ("pdl", False)):
-            level = g[name].iloc[0]
+            known = g[name].dropna()  # the day's level once it exists (the opening range only from 9:00)
+            level = known.iloc[0] if len(known) else np.nan
             if np.isnan(level):
                 continue
             broke = (c > level) & (pc <= level) if up else (c < level) & (pc >= level)

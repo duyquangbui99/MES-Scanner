@@ -16,6 +16,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from quant import calendar as cal
 from quant import features as qf
 
 HORIZONS = (1, 3, 5, 10, 15, 30, 60)
@@ -26,6 +27,8 @@ DAY_OPEN, DAY_LEN = 510, 450  # the grid covers 8:30-16:00 CT, 450 one-minute sl
 VOL_EDGES = (0.8, 1.25)  # ATR against its average at that time of day over the previous 20 sessions: low / normal / high
 RV_EDGES = (0.7, 1.5)    # volume against the same: low / normal / high
 HALF_HOUR = 30
+N_VOL_DECILES = 10       # finer volatility matching for the baseline (audit finding 8)
+MIN_STRATUM = 30         # a finer stratum with fewer random entries than this falls back to the three-bucket one
 COARSE_TIMES = [("open 8:30-9:30", 510, 570), ("morning 9:30-11:00", 570, 660), ("midday 11:00-13:00", 660, 780), ("afternoon 13:00-14:00", 780, 840)]
 
 
@@ -57,7 +60,9 @@ def strata_key(time_bucket, vol_bucket, trend_sign) -> np.ndarray:
 
 class Grid:
     """8:30-16:00 CT one-minute open/high/low/close for every trading day, with a minute that had no trades carried forward as a flat bar
-    at the previous close, so that 'k minutes later' is exactly k slots later."""
+    at the previous close, so that 'k minutes later' is exactly k slots later. Nothing is ever filled from a LATER price: slots before the
+    day's first trade stay empty (audit finding 1). `first_slot` is the first traded minute and `end_slot` the calendar halt
+    (quant/calendar.py), so no window may start before the first trade or run past the halt (finding 4)."""
 
     def __init__(self, bars: pd.DataFrame):
         mod = qf.minute_of_day(bars.index)
@@ -71,10 +76,20 @@ class Grid:
             a = np.full(shape, np.nan)
             a[r, c] = sel[k].to_numpy()
             arrays[k] = a
-        close = pd.DataFrame(arrays["c"]).ffill(axis=1).bfill(axis=1).to_numpy()
+        traded = ~np.isnan(arrays["c"])
+        close = pd.DataFrame(arrays["c"]).ffill(axis=1).to_numpy()  # forward only
         for k in ("o", "h", "l"):
             arrays[k] = np.where(np.isnan(arrays[k]), close, arrays[k])
         self.O, self.H, self.L = arrays["o"], arrays["h"], arrays["l"]
+        self.first_slot = np.where(traded.any(axis=1), traded.argmax(axis=1), DAY_LEN)
+        self.end_slot = np.minimum(cal.halt_minute(self.days), DAY_OPEN + DAY_LEN) - DAY_OPEN
+
+    def valid(self, d: np.ndarray, m: np.ndarray, window: int = WINDOW) -> np.ndarray:
+        """True where a `window`-minute look-ahead from slot m fits between the day's first trade and its halt."""
+        d, m = np.asarray(d), np.asarray(m)
+        ok = d >= 0
+        dd = np.where(ok, d, 0)
+        return ok & (m >= self.first_slot[dd]) & (m + window <= self.end_slot[dd] - 1)
 
     def day_index(self, trading_day) -> np.ndarray:
         return self.days.get_indexer(pd.DatetimeIndex(trading_day))
@@ -85,7 +100,7 @@ def outcomes(grid: Grid, d: np.ndarray, m: np.ndarray, chunk: int = 20000) -> pd
     horizon, the highest high and lowest low over each excursion window, and the first-passage code for each level
     (1 = +X first, -1 = -X first, 2 = both reached inside the same bar, 0 = neither within the window)."""
     d, m = np.asarray(d), np.asarray(m)
-    assert (m >= 0).all() and (m + WINDOW <= DAY_LEN - 1).all(), "every window must fit inside the day's grid"
+    assert grid.valid(d, m).all(), "every window must start at or after the day's first trade and end before its halt"
     n = len(d)
     cols = {f"ret_{h}": np.empty(n) for h in HORIZONS}
     cols.update({f"mu_{w}": np.empty(n) for w in EXCURSION_WINDOWS})
@@ -140,7 +155,8 @@ METRICS = [f"x_ret_{h}" for h in HORIZONS] + [f"fpedge_{x}" for x in LEVELS] + [
 
 def decision_rows(f: pd.DataFrame, cfg) -> pd.DataFrame:
     """Every 5m close that could host an event: decision inside the entry window, ATR, relative volume and trend known, day not degraded."""
-    g = f[(f["decision_mod"] >= cfg.session.entry_from_min) & (f["decision_mod"] < cfg.session.entry_until_min)]
+    until = cal.entry_until_minute(f["trading_day"], cfg.session.entry_until_min, cfg.session.flat_by_min)
+    g = f[(f["decision_mod"] >= cfg.session.entry_from_min) & (f["decision_mod"] < until)]
     ok = g["atr"].notna() & g["rel_vol"].notna() & g["atr_rel"].notna() & g["trend_sign"].notna() & ~g["degraded_day"]
     return g[ok]
 
@@ -149,11 +165,13 @@ def with_outcomes(rows: pd.DataFrame, grid: Grid) -> pd.DataFrame:
     """Attach the long-convention outcomes to rows that carry `trading_day` and `decision_mod`."""
     d = grid.day_index(rows["trading_day"])
     m = rows["decision_mod"].to_numpy() - DAY_OPEN
-    keep = d >= 0
+    keep = grid.valid(d, m)
     rows, d, m = rows[keep], d[keep], m[keep]
     out = outcomes(grid, d, m)
     out.index = rows.index
-    return pd.concat([rows, out], axis=1)
+    res = pd.concat([rows, out], axis=1)
+    res.attrs["dropped_outside_session"] = int((~keep).sum())
+    return res
 
 
 def build_pool(f: pd.DataFrame, grid: Grid, cfg) -> pd.DataFrame:
@@ -175,22 +193,38 @@ def build_events(f: pd.DataFrame, events: pd.DataFrame, grid: Grid, cfg) -> tupl
     return e, dropped
 
 
-def baseline_table(pool: pd.DataFrame) -> dict[int, pd.DataFrame]:
-    """Matched-baseline mean of every metric per stratum, for direction +1 and for -1."""
-    out = {}
+def fine_key(t: pd.DataFrame, edges: np.ndarray) -> np.ndarray:
+    """Stratum on half-hour x relative-ATR decile (edges from the pool) x 15m trend sign."""
+    dec = np.searchsorted(edges, t["atr_rel"].to_numpy())
+    return (t["time_bucket"].to_numpy() * 1000 + dec * 10 + (t["trend_sign"].to_numpy() + 1)).astype(int)
+
+
+def baseline_table(pool: pd.DataFrame, exclude: np.ndarray | None = None) -> dict:
+    """Matched-baseline mean of every metric per stratum, for direction +1 and -1. `exclude` drops pool rows first (the event under test,
+    so it is not part of its own baseline: audit finding 8). Strata are half-hour x relative-ATR decile x trend sign; a stratum with fewer
+    than MIN_STRATUM entries falls back to half-hour x three volatility buckets x trend sign (`key`)."""
+    p = pool if exclude is None else pool[~np.asarray(exclude)]
+    edges = np.quantile(p["atr_rel"], np.linspace(0, 1, N_VOL_DECILES + 1)[1:-1])
+    fine = fine_key(p, edges)
+    out = {"edges": edges}
     for side in (1, -1):
-        t = directional(pool.assign(side=side))
-        out[side] = t[METRICS].groupby(pool["key"]).mean()
+        t = directional(p.assign(side=side))[METRICS]
+        out[side] = {"fine": t.groupby(fine).mean(), "fine_n": pd.Series(fine).value_counts(), "coarse": t.groupby(p["key"].to_numpy()).mean()}
     return out
 
 
-def attach_baseline(ev: pd.DataFrame, base: dict[int, pd.DataFrame]) -> pd.DataFrame:
+def attach_baseline(ev: pd.DataFrame, base: dict) -> pd.DataFrame:
     """Add the directional metrics, and b_<metric>: what a random entry in the same conditions and direction gets on average."""
     out = pd.concat([ev, directional(ev)], axis=1)
+    fk = fine_key(out, base["edges"])
     b = np.empty((len(out), len(METRICS)))
     for side in (1, -1):
         m = out["side"].to_numpy() == side
-        b[m] = base[side].reindex(out.loc[m, "key"]).to_numpy()
+        tab = base[side]
+        fine = tab["fine"].reindex(fk[m]).to_numpy()
+        enough = (tab["fine_n"].reindex(fk[m]).fillna(0).to_numpy() >= MIN_STRATUM)[:, None]
+        coarse = tab["coarse"].reindex(out.loc[m, "key"].to_numpy()).to_numpy()
+        b[m] = np.where(enough, fine, coarse)
     return pd.concat([out, pd.DataFrame(b, columns=[f"b_{c}" for c in METRICS], index=out.index)], axis=1)
 
 
@@ -213,6 +247,12 @@ def cluster_stats(x: np.ndarray, day_codes: np.ndarray, reps: int = 4000, seed: 
     return {"n": len(x), "mean": float(s.sum() / c.sum()), "lo": float(np.percentile(means, 2.5)), "hi": float(np.percentile(means, 97.5)), "p": float(min(p, 1.0))}
 
 
+def cluster_codes(days, by: str = "week") -> np.ndarray:
+    """Resampling units: whole weeks by default (volatility clusters across days, so days are not independent: audit finding 9), or days."""
+    d = pd.DatetimeIndex(pd.to_datetime(days))
+    return pd.factorize(d.to_period("W") if by == "week" else d)[0]
+
+
 def bh_fdr(p: np.ndarray) -> np.ndarray:
     """Benjamini-Hochberg q-values: the false-discovery rate at which each test would just be accepted."""
     p = np.asarray(p, float)
@@ -224,16 +264,21 @@ def bh_fdr(p: np.ndarray) -> np.ndarray:
     return out
 
 
-def random_baseline_draws(ev: pd.DataFrame, pool: pd.DataFrame, reps: int = 200, seed: int = 3) -> pd.DataFrame:
+def random_baseline_draws(ev: pd.DataFrame, pool: pd.DataFrame, reps: int = 200, seed: int = 3, edges: np.ndarray | None = None) -> pd.DataFrame:
     """The matched random-entry distribution of the mean directional return: every event is replaced, `reps` times, by a random pool entry from
     its own stratum (same half-hour, volatility bucket, trend sign) taken in the event's direction. Rows are draws, columns the horizons."""
     rng = np.random.default_rng(seed)
     rets = pool[[f"ret_{h}" for h in HORIZONS]].to_numpy()
-    groups = pool.groupby("key").indices
+    if edges is None:
+        edges = np.quantile(pool["atr_rel"], np.linspace(0, 1, N_VOL_DECILES + 1)[1:-1])
+    pf, ef = fine_key(pool, edges), fine_key(ev, edges)
+    fine_groups, coarse_groups = pd.Series(range(len(pool))).groupby(pf).indices, pool.reset_index(drop=True).groupby("key").indices
+    use_fine = np.array([len(fine_groups.get(k, ())) >= MIN_STRATUM for k in ef])
+    ev_key = np.where(use_fine, ef, -ev["key"].to_numpy() - 1)  # negative keys mark a coarse stratum
     total = np.zeros((reps, len(HORIZONS)))
     n = 0
-    for key, idx in ev.groupby("key").indices.items():
-        pool_idx = groups.get(key)
+    for key, idx in pd.Series(range(len(ev))).groupby(ev_key).indices.items():
+        pool_idx = fine_groups.get(key) if key >= 0 else coarse_groups.get(-key - 1)
         if pool_idx is None:
             continue
         side = ev["side"].to_numpy()[idx][None, :, None]
@@ -246,10 +291,10 @@ def random_baseline_draws(ev: pd.DataFrame, pool: pd.DataFrame, reps: int = 200,
 # --- the tests --------------------------------------------------------------------------------------------------------------------
 
 
-def effect_tests(ev: pd.DataFrame, reps: int = 4000, seed: int = 1) -> pd.DataFrame:
+def effect_tests(ev: pd.DataFrame, reps: int = 4000, seed: int = 1, cluster: str = "week") -> pd.DataFrame:
     """Does the event differ from the matched random baseline? One two-sided test per forward-return horizon and per first-passage level
-    (the first-passage edge is P(+X first) - P(-X first) in the event's direction). Resamples whole trading days."""
-    codes = pd.factorize(ev["trading_day"])[0]
+    (the first-passage edge is P(+X first) - P(-X first) in the event's direction). Resamples whole weeks (or days)."""
+    codes = cluster_codes(ev["trading_day"], cluster)
     rows = []
     for metric in [f"x_ret_{h}" for h in HORIZONS] + [f"fpedge_{x}" for x in LEVELS]:
         r = cluster_stats((ev[metric] - ev[f"b_{metric}"]).to_numpy(), codes, reps, seed)
@@ -258,10 +303,10 @@ def effect_tests(ev: pd.DataFrame, reps: int = 4000, seed: int = 1) -> pd.DataFr
     return pd.DataFrame(rows)
 
 
-def net_tests(ev: pd.DataFrame, cost: float, reps: int = 4000, seed: int = 1) -> pd.DataFrame:
+def net_tests(ev: pd.DataFrame, cost: float, reps: int = 4000, seed: int = 1, cluster: str = "week") -> pd.DataFrame:
     """Tradable outcomes after `cost` points per round trip, against zero: a time exit after each horizon, and a +/-X bracket (stop and target
     X points away, a bar touching both counted as a loss, a time exit at 60 minutes if neither is reached)."""
-    codes = pd.factorize(ev["trading_day"])[0]
+    codes = cluster_codes(ev["trading_day"], cluster)
     rows = []
     for metric in [f"x_ret_{h}" for h in HORIZONS] + [f"brk_{x}" for x in LEVELS]:
         r = cluster_stats((ev[metric] - cost).to_numpy(), codes, reps, seed)

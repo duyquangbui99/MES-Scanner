@@ -8,6 +8,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from quant import calendar as cal
+
 LOW_LEVELS = ("pdl", "onl")  # swept from above: long setups
 SIGNAL_COLUMNS = ["setup", "side", "decision", "trading_day", "segment", "level", "level_price", "depth_ticks", "bars_to_reclaim", "atr"]
 
@@ -23,7 +25,8 @@ def find_sweeps(f: pd.DataFrame, cfg) -> pd.DataFrame:
     for day, g in f[f["rth"]].groupby("trading_day", sort=False):
         o, h, l, c, pc = (g[k].to_numpy() for k in ("o", "h", "l", "c", "pc"))
         for name in s.levels:
-            level = g[name].iloc[0]
+            known = g[name].dropna()  # the day's level once it exists (the opening range only from 9:00)
+            level = known.iloc[0] if len(known) else np.nan
             if np.isnan(level):
                 continue
             long = name in LOW_LEVELS
@@ -64,14 +67,16 @@ def find_pullbacks(f: pd.DataFrame, cfg) -> pd.DataFrame:
 
 
 def restrict(s: pd.DataFrame, f: pd.DataFrame, cfg) -> pd.DataFrame:
-    """Keeps signals whose entry falls in the entry window, whose ATR is known and whose day is not degraded."""
+    """Keeps signals whose entry falls in the entry window, whose ATR is known and whose day is not degraded. On an early-close day the
+    window ends earlier, keeping its usual distance from the (earlier) flat-by time (quant/calendar.py)."""
     if s.empty:
         return s
     # the decision bar's close is where the entry fills: it must fall inside the entry window
     avail = pd.DatetimeIndex(s["decision"])
     lt = avail.tz_convert("America/Chicago")
     mod = (lt.hour * 60 + lt.minute).to_numpy()
-    ok = (mod >= cfg.session.entry_from_min) & (mod < cfg.session.entry_until_min) & s["atr"].notna().to_numpy()
+    until = cal.entry_until_minute(s["trading_day"], cfg.session.entry_until_min, cfg.session.flat_by_min)
+    ok = (mod >= cfg.session.entry_from_min) & (mod < until) & s["atr"].notna().to_numpy()
     degraded = s["trading_day"].isin(f.loc[f["degraded_day"], "trading_day"].unique()).to_numpy()
     s = s[ok & ~degraded].copy()
     s["decision"] = pd.to_datetime(s["decision"], utc=True)

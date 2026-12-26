@@ -94,7 +94,7 @@ def test_roll_gap_is_the_price_difference_at_the_last_minute_both_contracts_trad
 
 def test_continuous_keeps_raw_prices_and_a_segment_per_contract():
     vols = {(s, i): (100 if (s == "MESH6") == (i < 3) else 10) for s in ("MESH6", "MESM6") for i in range(5)}
-    bars, rolls, info = qd.continuous(raw(vols, days=DAYS[:5]), "MES")
+    bars, rolls, info = qd.continuous(raw(vols, days=DAYS[:5]), "MES", roll="volume")
     assert bars["segment"].tolist() == sorted(bars["segment"].tolist())  # in time order
     for seg, contract in ((0, "MESH6"), (1, "MESM6")):
         part = bars[bars["segment"] == seg]
@@ -157,7 +157,7 @@ def test_resample_rejects_timeframes_that_would_not_line_up():
 
 def clean_bars(skip: set[int] | None = None) -> pd.DataFrame:
     parts = [session("MESH6", d, 6000, 10, 120, skip if i == 1 else None) for i, d in enumerate(DAYS)]
-    bars, _, _ = qd.continuous(pd.concat(parts).sort_index(kind="stable"), "MES")
+    bars, _, _ = qd.continuous(pd.concat(parts).sort_index(kind="stable"), "MES", roll="volume")
     return qd.flag_degraded(bars, [])
 
 
@@ -224,3 +224,21 @@ def test_build_clean_writes_dev_and_holdout_apart_and_the_holdout_needs_a_delibe
         qd.load_holdout(tmp_path / "holdout", "MES", final_evaluation=False)
     hold = qd.load_holdout(tmp_path / "holdout", "MES", final_evaluation=True)
     assert hold["trading_day"].min() == pd.Timestamp("2026-03-09") and hold["trading_day"].max() == pd.Timestamp("2026-04-06")
+
+
+# --- the calendar roll rule (audit finding 5) -------------------------------------------------------------------------------------
+
+
+def test_roll_day_is_the_thursday_eight_days_before_the_third_friday():
+    assert [qd.roll_day(c).date().isoformat() for c in ("MESM9", "MESZ9", "MESH6", "MESM6")] == ["2019-06-13", "2019-12-12", "2026-03-12", "2026-06-11"]
+    assert qd.roll_day("ESU0", 2010).date().isoformat() == "2010-09-09" and qd.roll_day("ESU0", 2010).day_name() == "Thursday"
+
+
+def test_calendar_roll_switches_the_session_after_the_roll_date_whatever_the_volume():
+    vols = {(s, i): (100 if s == "MESH6" else 10) for s in ("MESH6", "MESM6") for i in range(len(DAYS))}  # volume never moves
+    bars, rolls, info = qd.continuous(raw(vols), "MES", roll="calendar")      # MESH6's roll date: Thursday 12 March 2026
+    by_day = bars.groupby("trading_day")["contract"].first()
+    assert by_day[pd.Timestamp("2026-03-12")] == "MESH6" and by_day[pd.Timestamp("2026-03-13")] == "MESM6"
+    assert len(rolls) == 1 and rolls.iloc[0].roll_day == pd.Timestamp("2026-03-13") and info["roll_rule"] == "calendar"
+    assert DAYS[0] in set(bars["trading_day"])                               # no previous-day volume needed: the first day is kept
+    assert not info["days_off_the_rule"]

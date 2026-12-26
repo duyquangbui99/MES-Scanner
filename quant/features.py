@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from quant import calendar as cal
 from quant import data as qd
 
 CT = qd.CT
@@ -21,6 +22,18 @@ EVENING_OPEN = 17 * 60
 def minute_of_day(index: pd.DatetimeIndex) -> np.ndarray:
     local = index.tz_convert(CT)
     return (local.hour * 60 + local.minute).to_numpy()
+
+
+def session_minute(mod) -> np.ndarray:
+    """Minutes since the 5 PM CT session open, so times inside one trading day sort correctly (17:00 is 0, 8:30 is 930)."""
+    return (np.asarray(mod) - EVENING_OPEN) % 1440
+
+
+def known_from(f: pd.DataFrame, minute: int, strictly_after: bool = False) -> pd.Series:
+    """True on rows whose decision time (the bar's close) is at or after `minute` CT of their trading day: a value that only exists from
+    `minute` may be shown on those rows and no earlier, so a full-history frame equals what a live scanner sees at that moment."""
+    s, at = session_minute(f["decision_mod"]), session_minute(minute)
+    return pd.Series((s > at) if strictly_after else (s >= at), index=f.index)
 
 
 def wilder_atr(f: pd.DataFrame, period: int) -> pd.Series:
@@ -65,7 +78,9 @@ def ema_trend(bars1: pd.DataFrame, f: pd.DataFrame, minutes: int, span: int, war
 def day_levels(bars1: pd.DataFrame) -> pd.DataFrame:
     """Per trading day: previous-day RTH high/low (8:30-15:00 CT) and the overnight high/low (5 PM to 8:30 AM CT).
 
-    The previous day's levels are blank on the first day of a segment: they belong to the old contract, a different price."""
+    "Previous day" is the last FULL session before it: an early-close holiday session (quant/calendar.py) is skipped. The levels are blank
+    when that session belongs to another contract (a different price). The overnight range is complete only at 8:30; build_features hides it
+    on earlier rows."""
     mod = minute_of_day(bars1.index)
     rth = (mod >= RTH_OPEN) & (mod < RTH_CLOSE)
     overnight = (mod < RTH_OPEN) | (mod >= EVENING_OPEN)
@@ -73,9 +88,13 @@ def day_levels(bars1: pd.DataFrame) -> pd.DataFrame:
     days["segment"] = bars1.groupby("trading_day")["segment"].first()
     days[["rth_h", "rth_l"]] = bars1[rth].groupby("trading_day").agg(rth_h=("h", "max"), rth_l=("l", "min"))
     days[["onh", "onl"]] = bars1[overnight].groupby("trading_day").agg(onh=("h", "max"), onl=("l", "min"))
-    same_contract = days["segment"].eq(days["segment"].shift())
-    days["pdh"] = days["rth_h"].shift().where(same_contract)
-    days["pdl"] = days["rth_l"].shift().where(same_contract)
+    full = days[~cal.early_close(days.index) & days["rth_h"].notna()]
+    prev = full.index.searchsorted(days.index, side="left") - 1  # the last full session strictly before each day
+    ok = prev >= 0
+    pick = np.where(ok, prev, 0)
+    same_contract = ok & (full["segment"].to_numpy()[pick] == days["segment"].to_numpy())
+    days["pdh"] = np.where(same_contract, full["rth_h"].to_numpy()[pick], np.nan)
+    days["pdl"] = np.where(same_contract, full["rth_l"].to_numpy()[pick], np.nan)
     return days[["pdh", "pdl", "onh", "onl"]]
 
 
@@ -96,6 +115,7 @@ def build_features(bars1: pd.DataFrame, cfg, tf: int = 5) -> pd.DataFrame:
     levels = day_levels(bars1)
     for col in levels:
         f[col] = f["trading_day"].map(levels[col])
+    f.loc[~known_from(f, RTH_OPEN), ["onh", "onl"]] = np.nan  # the overnight range is final only at 8:30
 
     rth_1m = (minute_of_day(bars1.index) >= RTH_OPEN) & (minute_of_day(bars1.index) < RTH_CLOSE)
     bad = bars1.loc[rth_1m & bars1["degraded"], "trading_day"].unique() if "degraded" in bars1 else []

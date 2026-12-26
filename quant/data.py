@@ -43,6 +43,30 @@ def expiry_key(symbol: str, first_year: int = FIRST_YEAR) -> int:
     return (first_year + (digit - first_year) % 10) * 12 + MONTH[month]
 
 
+def expiry_month(symbol: str, first_year: int = FIRST_YEAR) -> tuple[int, int]:
+    """(year, month) the contract expires in, the decade resolved as in expiry_key."""
+    month, digit = symbol[-2], int(symbol[-1])
+    return first_year + (digit - first_year) % 10, MONTH[month]
+
+
+def roll_day(symbol: str, first_year: int = FIRST_YEAR) -> pd.Timestamp:
+    """CME's published roll date for an equity-index contract: 8 calendar days before expiry (the third Friday of the expiry month), so a
+    Thursday. The contract stays front month through that day; the next one takes over from the following session (see
+    calendar_front_months)."""
+    year, month = expiry_month(symbol, first_year)
+    first = pd.Timestamp(year=year, month=month, day=1)
+    third_friday = first + pd.Timedelta(days=(4 - first.day_of_week) % 7 + 14)
+    return third_friday - pd.Timedelta(days=8)
+
+
+# Roll rule per instrument, chosen ONLY on the liquidity of the traded contract (audit/check_rolls.py, development data): on the days the rule
+# trades a contract that is not the day's volume leader, how small is its share? ES: the calendar rule misses 2 days, both at 49%; the
+# volume rule misses 36 at a median 33%. MES: the calendar rule misses 15 days at a median 11% (minimum 4%) because MES volume has crossed
+# a session later since 2022; the volume rule misses 28 at a median 35% (minimum 18%), so a day late in a liquid contract beats a day early in
+# an illiquid one.
+DEFAULT_ROLL = {"ES": "calendar", "MES": "volume", "MNQ": "volume"}
+
+
 # --- trading day -----------------------------------------------------------------------------------------------------
 
 
@@ -93,6 +117,29 @@ def front_months(df: pd.DataFrame, first_year: int = FIRST_YEAR) -> tuple[pd.Ser
     return pd.Series(chosen, name="contract"), skipped
 
 
+def calendar_front_months(df: pd.DataFrame, first_year: int = FIRST_YEAR) -> tuple[pd.Series, list[pd.Timestamp]]:
+    """Contract to trade on each trading day by the roll calendar: a contract is front month up to and including its CME roll date, and the
+    next one from the first session after it. That is where volume actually crosses over: in every roll of the development data (MES 2019-26,
+    ES 2010-19) the next contract first has the larger volume in the session after the roll date, and only 5% (MES) / 21% (ES) of it on the
+    roll date itself. Known in advance, so a live system follows it exactly. If the chosen contract printed nothing on a day (it should not
+    happen), the next one that did is used and the day is reported."""
+    contracts = sorted(df["symbol"].unique(), key=lambda c: expiry_key(c, first_year))
+    rolls = [roll_day(c, first_year) for c in contracts]
+    have = set(zip(df["trading_day"], df["symbol"]))
+    chosen, fallback = {}, []
+    for day in sorted(df["trading_day"].unique()):
+        k = next((i for i, r in enumerate(rolls) if day <= r), None)
+        if k is None:
+            continue
+        pick = next((c for c in contracts[k:] if (day, c) in have), None)
+        if pick is None:
+            continue
+        if pick != contracts[k]:
+            fallback.append(day)
+        chosen[day] = pick
+    return pd.Series(chosen, name="contract"), fallback
+
+
 def roll_table(df: pd.DataFrame, chosen: pd.Series) -> pd.DataFrame:
     """One row per roll: the price gap between the old and new contract at the last minute both traded before the roll.
 
@@ -116,14 +163,20 @@ def roll_table(df: pd.DataFrame, chosen: pd.Series) -> pd.DataFrame:
     return out
 
 
-def continuous(df: pd.DataFrame, root: str) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+def continuous(df: pd.DataFrame, root: str, roll: str = "volume") -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Front-month 1-minute bars with raw prices, plus the roll table and counts of what was dropped.
+
+    roll="volume": the previous session's volume leader (a day after the crossover); roll="calendar": the session after CME's roll date.
+    build_clean picks per instrument from DEFAULT_ROLL.
 
     Columns: o h l c v, contract, segment (0, 1, 2 ... changes at each roll), trading_day."""
     n_all = len(df)
     df = df[is_outright(df["symbol"], root)].copy()
     df["trading_day"] = trading_day(df.index)
-    chosen, skipped = front_months(df, df.index.min().year)
+    if roll == "calendar":
+        chosen, skipped = calendar_front_months(df, df.index.min().year)
+    else:
+        chosen, skipped = front_months(df, df.index.min().year)
     on_day = df["trading_day"].map(chosen)
     bars = df[df["symbol"] == on_day].drop(columns=["symbol", "instrument_id"], errors="ignore")
     day_contract = chosen[chosen != chosen.shift()]
@@ -135,7 +188,8 @@ def continuous(df: pd.DataFrame, root: str) -> tuple[pd.DataFrame, pd.DataFrame,
         "bars_in": n_all,
         "spread_bars_dropped": int(n_all - len(df)),
         "other_contract_bars_dropped": int(len(df) - len(bars)),
-        "days_skipped_no_front_bars": [d.date().isoformat() for d in skipped],
+        "roll_rule": roll,
+        "days_off_the_rule": [d.date().isoformat() for d in skipped],
         "contracts_used": int(len(day_contract)),
     }
     return bars, roll_table(df, chosen), info
@@ -223,19 +277,20 @@ def split_holdout(bars: pd.DataFrame, months: int = 9) -> tuple[pd.DataFrame, pd
     return bars[bars["trading_day"] <= cutoff], bars[bars["trading_day"] > cutoff], cutoff
 
 
-def build_clean(raw_dir: Path | str, out_dir: Path | str, root: str, holdout_months: int = 9, degraded_days: list[str] | None = None) -> dict:
+def build_clean(raw_dir: Path | str, out_dir: Path | str, root: str, holdout_months: int = 9, degraded_days: list[str] | None = None,
+                holdout_name: str | None = None, roll: str | None = None) -> dict:
     """raw Parquet -> data/clean/<root>_1m.parquet (development), data/holdout/<root>_1m.parquet, roll table, report.
 
     The report holds structure statistics only (gaps, counts), no returns or performance, so writing it does not
     peek at the holdout."""
     out_dir = Path(out_dir)
-    bars, rolls, info = continuous(load_raw(raw_dir, root), root)
+    bars, rolls, info = continuous(load_raw(raw_dir, root), root, roll or DEFAULT_ROLL.get(root, "volume"))
     bars = flag_degraded(bars, degraded_days or [])
     dev, hold, cutoff = split_holdout(bars, holdout_months)
     (out_dir / "clean").mkdir(parents=True, exist_ok=True)
     (out_dir / "holdout").mkdir(parents=True, exist_ok=True)
     dev.to_parquet(out_dir / "clean" / f"{root}_1m.parquet")
-    hold.to_parquet(out_dir / "holdout" / f"{root}_1m.parquet")
+    hold.to_parquet(out_dir / "holdout" / (holdout_name or f"{root}_1m.parquet"))  # a new name keeps a spent holdout file untouched
     rolls.to_parquet(out_dir / "clean" / f"{root}_rolls.parquet")
     report = {
         "root": root, **info,
@@ -254,8 +309,8 @@ def load_clean(clean_dir: Path | str, root: str) -> tuple[pd.DataFrame, pd.DataF
     return pd.read_parquet(clean_dir / f"{root}_1m.parquet"), pd.read_parquet(clean_dir / f"{root}_rolls.parquet")
 
 
-def load_holdout(holdout_dir: Path | str, root: str, *, final_evaluation: bool) -> pd.DataFrame:
+def load_holdout(holdout_dir: Path | str, root: str, *, final_evaluation: bool, name: str | None = None) -> pd.DataFrame:
     """Only for the single final run at the end of Phase 2. Tuning against it makes it useless as a test."""
     if not final_evaluation:
         raise PermissionError("the holdout is for the final evaluation only; pass final_evaluation=True once the model is frozen")
-    return pd.read_parquet(Path(holdout_dir) / f"{root}_1m.parquet")
+    return pd.read_parquet(Path(holdout_dir) / (name or f"{root}_1m.parquet"))

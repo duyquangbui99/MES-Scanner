@@ -1,0 +1,36 @@
+
+--- MES intraday: log 60-minute range, 98,470 out-of-sample 5m closes, test years 2020-2026 ---
+M0 same-slot 20-session average (historical baseline)                                           R2 vs a constant 0.749 | skill vs M0 +0.000 [+0.000,+0.000]
+M1 + current 5m ATR                                                                             R2 vs a constant 0.852 | skill vs M0 +0.410 [+0.382,+0.440]
+M2 + last hour's range, yesterday's range, overnight range, relative volume, time of day        R2 vs a constant 0.873 | skill vs M0 +0.494 [+0.469,+0.520]
+M3 + opening gap size, gap-day flag, thrust-bar flag                                            R2 vs a constant 0.873 | skill vs M0 +0.495 [+0.470,+0.521]
+   M2 mean log residual on all rows: +0.010
+   M2 range left unexplained on thrust   rows (  803): +12.9% [+8.7%,+17.2%]  (0 = fully predicted)
+   M2 range left unexplained on gap_day  rows (52580): +1.3% [+0.4%,+2.3%]  (0 = fully predicted)
+   M3 mean log residual on all rows: +0.011
+   M3 range left unexplained on thrust   rows (  803): -0.6% [-4.4%,+3.2%]  (0 = fully predicted)
+   M3 range left unexplained on gap_day  rows (52580): +1.0% [+0.1%,+2.0%]  (0 = fully predicted)
+
+--- MES daily: log RTH range, 1280 out-of-sample days ---
+historical 20-day average (baseline)               R2 0.292 | skill vs the 20-day average +0.000 [+0.000,+0.000]
+HAR: yesterday, 5-day, 20-day                      R2 0.421 | skill vs the 20-day average +0.183 [+0.134,+0.231]
+HAR + overnight range and gap (known at 8:30)      R2 0.473 | skill vs the 20-day average +0.256 [+0.203,+0.303]
+trend efficiency |close-open|/range from 8:30 information: skill vs its historical mean -0.003 [-0.016,+0.010]; trend days (efficiency >= 0.5, 50% of days): AUC 0.521 (0.5 = no better than chance)
+
+--- ES intraday: log 60-minute range, 131,866 out-of-sample 5m closes, test years 2011-2019 ---
+M0 same-slot 20-session average (historical baseline)                                           R2 vs a constant 0.474 | skill vs M0 +0.000 [+0.000,+0.000]
+M1 + current 5m ATR                                                                             R2 vs a constant 0.650 | skill vs M0 +0.335 [+0.311,+0.357]
+M2 + last hour's range, yesterday's range, overnight range, relative volume, time of day        R2 vs a constant 0.704 | skill vs M0 +0.438 [+0.416,+0.460]
+M3 + opening gap size, gap-day flag, thrust-bar flag                                            R2 vs a constant 0.704 | skill vs M0 +0.438 [+0.416,+0.460]
+   M2 mean log residual on all rows: +0.010
+   M2 range left unexplained on thrust   rows ( 1094): +11.1% [+7.9%,+14.4%]  (0 = fully predicted)
+   M2 range left unexplained on gap_day  rows (56225): +0.4% [-0.6%,+1.4%]  (0 = fully predicted)
+   M3 mean log residual on all rows: +0.008
+   M3 range left unexplained on thrust   rows ( 1094): +3.4% [+0.4%,+6.4%]  (0 = fully predicted)
+   M3 range left unexplained on gap_day  rows (56225): +0.6% [-0.4%,+1.6%]  (0 = fully predicted)
+
+--- ES daily: log RTH range, 1794 out-of-sample days ---
+historical 20-day average (baseline)               R2 0.275 | skill vs the 20-day average +0.000 [+0.000,+0.000]
+HAR: yesterday, 5-day, 20-day                      R2 0.401 | skill vs the 20-day average +0.173 [+0.140,+0.206]
+HAR + overnight range and gap (known at 8:30)      R2 0.464 | skill vs the 20-day average +0.261 [+0.222,+0.298]
+trend efficiency |close-open|/range from 8:30 information: skill vs its historical mean +0.002 [-0.010,+0.014]; trend days (efficiency >= 0.5, 45% of days): AUC 0.532 (0.5 = no better than chance)

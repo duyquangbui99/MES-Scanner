@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from quant import features as qf
 from quant import setups as qs
 
 OR_START, OR_END = 8 * 60 + 30, 9 * 60  # opening range: the 5m bars that open from 8:30 to 8:55 CT
@@ -28,6 +29,7 @@ def add_columns(f: pd.DataFrame, tf: int = 5) -> pd.DataFrame:
     in_or = f["rth"] & (open_mod >= OR_START) & (open_mod < OR_END)
     f["or_high"] = f["trading_day"].map(f[in_or].groupby("trading_day")["h"].max())
     f["or_low"] = f["trading_day"].map(f[in_or].groupby("trading_day")["l"].min())
+    f.loc[~qf.known_from(f, OR_END), ["or_high", "or_low"]] = np.nan  # the opening range is final only at 9:00
     f["open_mod"] = open_mod
 
     d = g["c"].diff()
@@ -55,8 +57,10 @@ def add_columns(f: pd.DataFrame, tf: int = 5) -> pd.DataFrame:
     day_open = rth_bars.groupby("trading_day")["o"].first()
     day_close = rth_bars.groupby("trading_day")["c"].last()
     day_seg = f.groupby("trading_day")["segment"].first()
-    prev_close = day_close.shift().where(day_seg.eq(day_seg.shift()))  # the previous day's close, only within the same contract
-    f["gap"] = f["trading_day"].map(day_open - prev_close)
+    # the previous session's last RTH price, for every trading day in the frame (also one with no RTH bar yet), same contract only
+    prev_close = day_close.reindex(day_seg.index).shift().where(day_seg.eq(day_seg.shift()))
+    after_open = qf.known_from(f, OR_START, strictly_after=True)  # the session's first price exists once the 8:30 bar has opened
+    f["gap"] = f["trading_day"].map(day_open - prev_close).where(after_open)
 
     # round 6: the 34-period EMA of THIS frame's closes, and candle anatomy for price-action rules
     f["ema34"] = g["c"].transform(lambda s: s.ewm(span=34, adjust=False, min_periods=34).mean())
@@ -69,7 +73,7 @@ def add_columns(f: pd.DataFrame, tf: int = 5) -> pd.DataFrame:
 
     # round 3
     close_9 = f[f["open_mod"] == OR_END - tf].groupby("trading_day")["c"].first()  # the bar that closes at 9:00 CT
-    f["ret_first30"] = f["trading_day"].map(close_9) - f["prev_rth_close"]
+    f["ret_first30"] = (f["trading_day"].map(close_9) - f["prev_rth_close"]).where(qf.known_from(f, OR_END))
     rng = f["h"] - f["l"]
     f["nr7_prev"] = (rng.groupby(f["segment"]).shift() <= rng.groupby(f["segment"]).transform(lambda s: s.rolling(7).min()).groupby(f["segment"]).shift())
     below, above = f["c"] < f["vwap"], f["c"] > f["vwap"]
@@ -244,7 +248,7 @@ def gap_go(f, cfg=None):
     open: trade WITH the gap. Stop 1.5 ATR(15m), target 2R, held to 3 PM CT."""
     at = f["open_mod"] == OR_END
     pct = f["gap"] / f["prev_rth_close"]
-    day_open = f["trading_day"].map(f[f["rth"]].groupby("trading_day")["o"].first())
+    day_open = f["trading_day"].map(f[f["rth"]].groupby("trading_day")["o"].first()).where(qf.known_from(f, OR_START, strictly_after=True))
     long = at & (pct >= 0.003) & (f["c"] > day_open)
     short = at & (pct <= -0.003) & (f["c"] < day_open)
     return hold([build(f, long, +1, "gap_go", day_open, 1.5, 2.0), build(f, short, -1, "gap_go", day_open, 1.5, 2.0)])
@@ -331,7 +335,8 @@ def break_retest(f, cfg=None):
     for day, g in f[f["rth"]].groupby("trading_day", sort=False):
         c, h, l = g["c"].to_numpy(), g["h"].to_numpy(), g["l"].to_numpy()
         for name, up in (("pdh", True), ("onh", True), ("or_high", True), ("pdl", False), ("onl", False), ("or_low", False)):
-            level = g[name].iloc[0]
+            known = g[name].dropna()  # the day's level once it exists (the opening range only from 9:00)
+            level = known.iloc[0] if len(known) else np.nan
             if np.isnan(level):
                 continue
             ok = (g["open_mod"].to_numpy() >= OR_END) if name.startswith("or_") else np.ones(len(g), bool)
@@ -383,7 +388,7 @@ def first_hour_momentum(f, cfg=None):
     """15m: at the 10:00 CT close, if price is at least 1 ATR(15m) from the day's open, trade in that direction.
     Stop 1.5 ATR(15m), target 2R, held to 3 PM CT."""
     at = f["open_mod"] == 9 * 60 + 45
-    day_open = f["trading_day"].map(f[f["rth"]].groupby("trading_day")["o"].first())
+    day_open = f["trading_day"].map(f[f["rth"]].groupby("trading_day")["o"].first()).where(qf.known_from(f, OR_START, strictly_after=True))
     move = (f["c"] - day_open) / f["atr"]
     return hold([build(f, at & (move >= 1), +1, "first_hour_momentum", day_open, 1.5, 2.0), build(f, at & (move <= -1), -1, "first_hour_momentum", day_open, 1.5, 2.0)])
 

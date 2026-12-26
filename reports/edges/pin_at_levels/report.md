@@ -1,17 +1,17 @@
 # Pin bar at key levels
 
-**Rejected** · MES futures · 2,538 trades, 1 contract · backtest
+**Rejected** · MES futures · 2,534 trades, 1 contract · backtest
 
 A pin bar rejecting the previous-day low/high, overnight low/high or session VWAP during RTH. Stop 1.5 ATR, target 2R, 60-minute hold.
 
 **Why it is rejected**
-- discovery expectancy -1.33 pts is not positive
-- validation expectancy -1.82 pts is not positive
-- validation 99.8% range of expectancy starts at -3.57 pts (must be above zero; 32 rules tried)
+- discovery expectancy -1.35 pts is not positive
+- validation expectancy -1.83 pts is not positive
+- validation 99.8% range of expectancy starts at -3.65 pts (must be above zero; 32 rules tried)
 
 | P/L (net of costs) | Win rate | Max drawdown | Profit factor | Expectancy / trade |
 |---|---|---|---|---|
-| -$18,989 | 35.9% (breakeven 44.8%) | -$19,124 | 0.69 | -$7.48 (-0.22R); 95% range -$9.70 to -$5.33 |
+| -$19,154 | 35.8% (breakeven 44.7%) | -$19,289 | 0.69 | -$7.56 (-0.22R); 95% range -$9.84 to -$5.37 |
 
 ![curve](curve.png)
 
@@ -20,37 +20,37 @@ Live tracking: not started. No live trades yet.
 ## By year (1 contract)
 | year   |   trades |   win_% |   pnl_usd |   max_dd_usd |   worst_usd |
 |:-------|---------:|--------:|----------:|-------------:|------------:|
-| 2019   |      290 |    38.6 |    -900   |        931.2 |       -62.5 |
-| 2020   |      310 |    34.5 |   -2398.8 |       2412.5 |      -178.8 |
-| 2021   |      359 |    35.4 |   -1956.2 |       2271.2 |       -87.5 |
-| 2022   |      309 |    32.7 |   -3896.2 |       3901.2 |      -130   |
-| 2023   |      417 |    37.6 |   -2071.2 |       2895   |       -92.5 |
-| 2024   |      419 |    37.5 |   -1571.2 |       2021.2 |       -90   |
-| 2025   |      362 |    33.7 |   -5923.8 |       6366.2 |      -478.8 |
-| 2026   |       72 |    40.3 |    -271.2 |        672.5 |      -116.2 |
-| Total  |     2538 |    35.9 |  -18988.8 |      19123.8 |      -478.8 |
+| 2019   |      289 |    38.8 |    -890   |        921.2 |       -62.5 |
+| 2020   |      310 |    34.2 |   -2438.8 |       2440   |      -178.8 |
+| 2021   |      359 |    35.1 |   -2102.5 |       2305   |       -87.5 |
+| 2022   |      310 |    32.6 |   -3978.8 |       3983.8 |      -130   |
+| 2023   |      418 |    37.8 |   -1995   |       2818.8 |       -92.5 |
+| 2024   |      416 |    37.3 |   -1642.5 |       2102.5 |       -90   |
+| 2025   |      361 |    33.5 |   -5925   |       6426.2 |      -478.8 |
+| 2026   |       71 |    40.8 |    -181.2 |        582.5 |      -116.2 |
+| Total  |     2534 |    35.8 |  -19153.8 |      19288.8 |      -478.8 |
 
 ## Backtest summary
 | | |
 |---|---|
-| Trades / months | 2,538 over 83 months (30.6 a month) |
-| Win rate vs breakeven | 35.93% vs 44.76% |
-| Average win / loss | +$47 (+1.18R) / -$38 (-1.00R) |
+| Trades / months | 2,534 over 83 months (30.5 a month) |
+| Win rate vs breakeven | 35.83% vs 44.75% |
+| Average win / loss | +$47 (+1.17R) / -$38 (-0.99R) |
 | Largest win / loss | +$328 / -$479 |
 | Average risk (stop distance) | $39 |
 | Longest losing streak | 15 trades |
 | Average hold | 35 minutes |
-| Sharpe (trade / year) | -0.140 / -2.68 |
-| Sortino (trade / year) | -0.190 / -3.64 |
+| Sharpe (trade / year) | -0.141 / -2.71 |
+| Sortino (trade / year) | -0.192 / -3.68 |
 
 ## Data allocation and fill sensitivity
 |                                                  |   trades |   pnl_usd |   expectancy_usd |   win_rate |
 |:-------------------------------------------------|---------:|----------:|-----------------:|-----------:|
-| used to build the rules (discovery)              |     1685 | -11222.5  |            -6.66 |       0.36 |
-| looked at once the rules were fixed (validation) |      853 |  -7766.25 |            -9.1  |       0.36 |
+| used to build the rules (discovery)              |     1686 | -11405    |            -6.76 |       0.36 |
+| looked at once the rules were fixed (validation) |      848 |  -7748.75 |            -9.14 |       0.36 |
 | never seen (holdout)                             |        0 |      0    |           nan    |     nan    |
 
-Normal fills -$18,989 vs worst-case fills (slippage doubled) -$25,326.
+Normal fills -$19,154 vs worst-case fills (slippage doubled) -$25,488.
 
 ## Disclosures
 - Hypothetical results: simulated on past data with hindsight, with fills assumed at the next minute's open plus slippage. Live results will differ.
