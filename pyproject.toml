@@ -1,0 +1,22 @@
+[project]
+name = "mes-quant-scanner"
+version = "0.1.0"
+description = "MES setups backtest, CatBoost/HMM filter and Discord alerts. Signals only; never places orders."
+requires-python = ">=3.12"
+dependencies = [
+    "databento>=0.50",
+    "matplotlib>=3.11.2",
+    "pandas>=2.2",
+    "pyarrow>=16",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0.5",
+    "scikit-learn>=1.10.0",
+    "tabulate>=0.10.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

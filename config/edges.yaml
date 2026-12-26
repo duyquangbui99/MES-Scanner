@@ -1,0 +1,72 @@
+# Registry of tested edges for scripts/build_edges.py. `stage` is the ladder a published edge moves up:
+# backtest -> paper log -> forward test -> live. A rule that fails the checks in quant/edge_report.verdict is shown as Rejected
+# whatever its stage. Add `live_start: YYYY-MM-DD` when live tracking begins (draws the marker on the chart).
+split:
+  discovery_end: 2023-12-31     # rules were built on data up to here
+  validation_end: 2026-03-24    # last day of the development data; later days are the untouched holdout
+
+edges:
+  - {slug: sweep, source: baseline, name: Liquidity sweep reversal, market: MES futures, stage: backtest,
+     description: "Previous-day and overnight highs and lows. A 5m bar trades a tick beyond the level and a 5m bar closes back through it within 3 bars. Stop 1.5 ATR, target 2R, 60-minute hold."}
+  - {slug: pullback, source: baseline, name: Trend pullback, market: MES futures, stage: backtest,
+     description: "15m EMA 34 rising and price above session VWAP; a 5m bar touches the EMA and closes back above it. Stop 1.5 ATR, target 2R, 60-minute hold. Shorts mirror."}
+  - {slug: orb, source: rule, rule: orb, name: Opening-range breakout, market: MES futures, stage: backtest,
+     description: "First 5m close beyond the 8:30-9:00 CT range, in its direction. Stop 1.5 ATR, target 1R."}
+  - {slug: vwap_fade, source: rule, rule: vwap_fade, name: VWAP stretch fade, market: MES futures, stage: backtest,
+     description: "First 5m close 2 ATR or more from session VWAP, faded toward it. Stop 1.5 ATR, target 1R."}
+  - {slug: rsi2_trend, source: rule, rule: rsi2_trend, name: RSI(2) trend dip, market: MES futures, stage: backtest,
+     description: "RSI(2) below 10 (above 90) with the 15m EMA rising (falling) and price on that side of VWAP. Stop 2 ATR, target 0.5R."}
+  - {slug: bollinger_fade, source: rule, rule: bollinger_fade, name: Bollinger band fade, market: MES futures, stage: backtest,
+     description: "First 5m close outside the 20-bar 2-sigma band, faded to the mean. Stop 1.5 ATR, target 1R."}
+  - {slug: donchian, source: rule, rule: donchian, name: One-hour breakout, market: MES futures, stage: backtest,
+     description: "Close beyond the previous 12 bars' high or low, with the 15m EMA slope. Stop 1.5 ATR, target 1.5R."}
+  - {slug: pd_break, source: rule, rule: pd_break, name: Previous-day high/low break, market: MES futures, stage: backtest,
+     description: "First 5m close beyond the previous day's RTH high or low, in that direction. Stop 1.5 ATR, target 1.5R."}
+  - {slug: ema_cross, source: rule, rule: ema_cross, name: EMA 9/21 cross, market: MES futures, stage: backtest,
+     description: "5m EMA 9 crosses EMA 21, in the direction of the cross. Stop 1.5 ATR, target 1.5R."}
+  - {slug: inside_bar, source: rule, rule: inside_bar, name: Inside-bar break, market: MES futures, stage: backtest,
+     description: "Close beyond the high or low of an inside bar. Stop 1.5 ATR, target 1.5R."}
+  - {slug: failed_orb, source: rule, rule: failed_orb, name: Failed opening-range break, market: MES futures, stage: backtest,
+     description: "A close outside the opening range that is back inside within two bars, faded. Stop 1.5 ATR, target 1R."}
+  - {slug: gap_fade, source: rule, rule: gap_fade, name: Opening gap fade, market: MES futures, stage: backtest,
+     description: "Session opens 0.3% or more from the previous RTH close; fade the gap at the 9:05 CT close. Stop 1.5 ATR, target 1R."}
+  - {slug: late_momentum, source: rule, rule: late_momentum, name: Late-day momentum, market: MES futures, stage: backtest,
+     description: "At 13:30 CT trade in the direction of the first 30 minutes' move. Stop 1.5 ATR, target 1.5R."}
+  - {slug: on_break, source: rule, rule: on_break, name: Overnight-range break, market: MES futures, stage: backtest,
+     description: "First RTH 5m close beyond the overnight high or low, in that direction. Stop 1.5 ATR, target 1.5R."}
+  - {slug: nr7_break, source: rule, rule: nr7_break, name: NR7 break, market: MES futures, stage: backtest,
+     description: "Previous bar the narrowest of 7; this bar closes beyond its high or low. Stop 1.5 ATR, target 1.5R."}
+  - {slug: vwap_reclaim, source: rule, rule: vwap_reclaim, name: VWAP reclaim, market: MES futures, stage: backtest,
+     description: "Six closes on one side of VWAP then a close back across it, in that direction. Stop 1.5 ATR, target 1.5R."}
+  - {slug: scalp_demo, source: rule, rule: scalp_demo, name: "Scalp demo (win-rate trap)", market: MES futures, stage: backtest,
+     description: "NOT a candidate: RSI(2) trend entry with a 0.5 ATR target and a 3 ATR stop, built to show how a win rate above 70% can lose money."}
+  - {slug: slow_orb, source: rule, rule: slow_orb, name: "Opening-range breakout, held to close", market: MES futures, stage: backtest,
+     description: "15m: first close beyond the 8:30-9:00 CT range, in its direction. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: gap_go, source: rule, rule: gap_go, name: Opening gap continuation, market: MES futures, stage: backtest,
+     description: "15m: session gaps 0.3% or more and the 9:15 CT close is still on the gap side of the open; trade with the gap. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: trend_day, source: rule, rule: trend_day, name: Trend-day join at 10:00, market: MES futures, stage: backtest,
+     description: "15m: at 10:00 CT price is beyond the opening range and on the same side of VWAP and the previous close. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: slow_pullback, source: rule, rule: slow_pullback, name: Trend pullback, 15-minute, market: MES futures, stage: backtest,
+     description: "Setup B on 15m bars: rising 15m EMA 34, above VWAP, touch and close back above. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: slow_sweep, source: rule, rule: slow_sweep, name: Liquidity sweep reversal, 15-minute, market: MES futures, stage: backtest,
+     description: "Setup A on 15m bars: sweep of the previous-day or overnight high/low and a close back inside within 3 bars. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: slow_on_break, source: rule, rule: slow_on_break, name: Overnight-range break, held to close, market: MES futures, stage: backtest,
+     description: "15m: first RTH close beyond the overnight high or low, in that direction. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: slow_pd_break, source: rule, rule: slow_pd_break, name: Previous-day high/low break, held to close, market: MES futures, stage: backtest,
+     description: "15m: first RTH close beyond the previous day's RTH high or low, in that direction. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: slow_ema_cross, source: rule, rule: slow_ema_cross, name: EMA 9/21 cross, 15-minute, market: MES futures, stage: backtest,
+     description: "15m EMA 9 crosses EMA 21, in the direction of the cross. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: first_hour_momentum, source: rule, rule: first_hour_momentum, name: First-hour momentum, market: MES futures, stage: backtest,
+     description: "At 10:00 CT, if price is 1 ATR(15m) or more from the day's open, trade that way. Stop 1.5 ATR(15m), target 2R, flat by 3 PM CT."}
+  - {slug: overnight_drift, source: rule, rule: overnight_drift, name: Overnight drift (long 3 PM to 8:30 AM), market: MES futures, stage: backtest,
+     description: "Buy the 3 PM CT open, sell the next trading day's 8:30 AM CT open, same contract. No stop. Long only: a bull market flatters it (see buy-and-hold)."}
+  - {slug: ema34_pullback, source: rule, rule: ema34_pullback, name: "5m EMA 34 pullback", market: MES futures, stage: backtest,
+     description: "5m EMA 34 rising over 3 bars, price above it; a bar touches the EMA and closes back above after the prior bar closed above. Stop 1.5 ATR, target 2R, 60-minute hold. Shorts mirror."}
+  - {slug: ema34_cross, source: rule, rule: ema34_cross, name: "5m EMA 34 cross", market: MES futures, stage: backtest,
+     description: "A 5m close crosses the EMA 34 while it slopes the same way. Stop 1.5 ATR, target 2R, 60-minute hold."}
+  - {slug: ema34_pin, source: rule, rule: ema34_pin, name: "5m EMA 34 pullback with a pin bar", market: MES futures, stage: backtest,
+     description: "EMA 34 trend plus a rejection candle: a pin bar whose low reaches the EMA and closes above it. Stop 1.5 ATR, target 2R, 60-minute hold. Shorts mirror."}
+  - {slug: pin_at_levels, source: rule, rule: pin_at_levels, name: Pin bar at key levels, market: MES futures, stage: backtest,
+     description: "A pin bar rejecting the previous-day low/high, overnight low/high or session VWAP during RTH. Stop 1.5 ATR, target 2R, 60-minute hold."}
+  - {slug: break_retest, source: rule, rule: break_retest, name: Break and retest, market: MES futures, stage: backtest,
+     description: "A close beyond the previous-day, overnight or opening-range high/low, then a retest within 12 bars that holds. Stop 1.5 ATR, target 2R, 60-minute hold."}

@@ -1,0 +1,33 @@
+{
+ "status": "Rejected",
+ "fails": [
+  "discovery expectancy -0.35 pts is not positive",
+  "validation expectancy -0.94 pts is not positive",
+  "validation 99.8% range of expectancy starts at -4.22 pts (must be above zero; 32 rules tried)"
+ ],
+ "trades": 1218,
+ "months": 83,
+ "per_month": 14.674698795180722,
+ "total_usd": -3348.75,
+ "win_rate": 0.36288998357963875,
+ "breakeven_win_rate": 0.3802343284083077,
+ "avg_win_usd": 98.24377828054298,
+ "avg_loss_usd": -60.27384020618556,
+ "avg_win_r": 1.6363663140956943,
+ "avg_loss_r": -1.015695043454437,
+ "best_usd": 475.0,
+ "worst_usd": -643.75,
+ "profit_factor": 0.9284034421935967,
+ "expectancy_usd": -2.749384236453202,
+ "expectancy_r": -0.05328854096087527,
+ "expectancy_low_usd": -7.6686678981937595,
+ "expectancy_high_usd": 2.526708743842364,
+ "max_drawdown_usd": 4042.5,
+ "longest_losing_streak": 11,
+ "avg_hold_minutes": 128.47701149425288,
+ "avg_risk_usd": 59.85632183908046,
+ "sharpe_trade": -0.030256301756674014,
+ "sortino_trade": -0.048008449181588135,
+ "sharpe_year": -0.4025671704311439,
+ "sortino_year": -0.6387636433311346
+}

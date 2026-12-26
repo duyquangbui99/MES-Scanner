@@ -1,0 +1,46 @@
+# Phase 1 baseline (PLAN.md section 6). These are the FROZEN definitions: change one and it is a new experiment
+# (the run is logged with a hash of this file in experiments/log.jsonl).
+instrument:
+  name: MES
+  tick: 0.25
+  point_value: 5.0          # dollars per point per contract
+
+costs:
+  commission_round_trip_points: 0.5   # $2.50 per contract round trip
+  slippage_ticks: 1                   # adverse, on the entry and on every market or stop exit
+  target_through_ticks: 1             # a target fills only when price trades this far PAST it (limit order, no slippage)
+
+session:                              # America/Chicago
+  entry_from: "08:30"
+  entry_until: "14:00"                # no entries in the last 60 minutes of the 8:30-15:00 session
+  flat_by: "15:00"
+
+exits:
+  atr_period: 14                      # Wilder, 5-minute bars
+  stop_atr: 1.5
+  target_r: 2.0                       # target = 2 x the stop distance
+  max_hold_minutes: 60
+
+setups:
+  sweep:                              # A. liquidity sweep reversal
+    enabled: true
+    levels: [pdh, pdl, onh, onl]      # previous-day RTH high/low, overnight high/low
+    sweep_ticks: 1                    # a 5m bar trades at least this far beyond the level (and the bar before it closed on the right side)
+    reclaim_within_bars: 3            # a 5m bar closes back through the level within this many bars, the sweep bar counted as the first
+  pullback:                           # B. trend pullback
+    enabled: true
+    ema_minutes: 15
+    ema_span: 34
+    warmup_bars: 100                  # 15m bars in the same contract before the EMA is trusted
+
+risk:                                 # example $25,000 account (PLAN.md 8.3)
+  risk_per_trade: 75
+  sizing_cost_points: 1.0
+  max_contracts: 2
+  daily_loss_limit: 225
+  max_trades_per_day: 3
+
+news:
+  events_file: config/news_events.yaml   # CPI, FOMC and jobs-report dates; empty = filter off
+  before_minutes: 15
+  after_minutes: 30
