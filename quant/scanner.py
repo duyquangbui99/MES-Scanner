@@ -97,6 +97,71 @@ def _with_placeholder_hour(cut: pd.DataFrame, at: pd.Timestamp) -> pd.DataFrame:
     return pd.concat([cut, pad[cut.columns.intersection(pad.columns)]])
 
 
+def forecast_values(r: pd.DataFrame, models: dict) -> dict:
+    """Unrounded forecasts from one row of the volatility frame: {(horizon, model): (log range, interval low, interval high)}. A linear
+    model with a missing input is left out; CatBoost handles missing inputs itself."""
+    out = {}
+    for (h, name), (m, (qlo, qhi)) in models.items():
+        if isinstance(m, vm.Linear) and r[m.cols].isna().any(axis=1).iloc[0]:
+            continue
+        p = float(m.predict(r)[0])
+        out[(h, name)] = (p, p + qlo, p + qhi)
+    return out
+
+
+def condition_values(row5: pd.Series) -> dict:
+    """Unrounded market conditions from one row of the 5-minute research frame."""
+    na = lambda x: None if pd.isna(x) else float(x)
+    atr = na(row5["atr"])
+    return {"price": float(row5["c"]), "contract": str(row5["contract"]), "atr": atr, "vwap": na(row5["vwap"]),
+            **{k: na(row5[k]) for k in ("pdh", "pdl", "onh", "onl", "or_high", "or_low")},
+            "gap_pct": None if pd.isna(row5["gap"]) else float(row5["gap"] / row5["prev_rth_close"] * 100),
+            "trend": None if pd.isna(row5["ema_slope3"]) else int(np.sign(row5["ema_slope3"])), "rel_vol": na(row5["rel_vol"]),
+            "atr_rel": na(row5["atr_rel"]), "vol_bucket": int(row5["vol_bucket"]), "degraded_day": bool(row5["degraded_day"])}
+
+
+def half_day_ranges(cut: pd.DataFrame, day: pd.Timestamp) -> dict:
+    """The previous-sessions range features for an early-close day, computed from finished sessions only.
+
+    volmodel.session_ranges gives a half day the values of the NEXT full session's row, which in batch exists (later data) but live does not,
+    so a live frame would have them blank (found by the replay harness). The values themselves are past data: the last full session's range and
+    the mean of the last 5 (at least 4) and 20 (at least 15) full sessions before the day. volmodel.py is frozen by pre-registration v2, so the
+    scanner computes them here; scripts/replay_parity.py checks they equal the batch values."""
+    mod = qf.minute_of_day(cut.index)
+    rth = cut[(mod >= qf.RTH_OPEN) & (mod < qf.RTH_CLOSE) & (cut["trading_day"] < day).to_numpy()]
+    d = rth.groupby("trading_day").agg(h=("h", "max"), l=("l", "min"))
+    full = (d["h"] - d["l"])[~cal.early_close(d.index)]
+    mean = lambda k, need: float(full.tail(k).mean()) if len(full) >= need else np.nan
+    return {"log_day_prev": float(vm._log(full.iloc[-1])) if len(full) else np.nan,
+            "log_day_m5": float(vm._log(mean(5, 4))) if len(full) >= 4 else np.nan,
+            "log_day_m20": float(vm._log(mean(20, 15))) if len(full) >= 15 else np.nan}
+
+
+def snapshot_values(bars: pd.DataFrame, at: pd.Timestamp, cfg, models: dict) -> tuple[dict, dict | None, list[str]]:
+    """The unrounded numbers behind a snapshot, from the bars before `at` only: (forecasts, conditions, notes)."""
+    cut = bars[bars.index < at]
+    day = cut["trading_day"].iloc[-1]
+    mod = int(qf.minute_of_day(pd.DatetimeIndex([at]))[0])
+    f5 = rs.add_research_columns(qr.add_columns(qf.build_features(cut, cfg, 5), 5))
+    now = f5[f5["avail"] == at]
+    cond = condition_values(now.iloc[-1]) if len(now) else None
+    fc, notes = {}, []
+    if not (vm.FIRST_DECISION <= mod < int(cal.entry_until_minute([day], cfg.session.entry_until_min, cfg.session.flat_by_min)[0])):
+        notes.append("outside the forecast model's hours (8:35 CT to an hour before flat-by): no forecast")
+    else:
+        frame = vm.build_vol_frame(_with_placeholder_hour(cut, at), cfg, EVENTS)
+        r = frame[frame["avail"] == at]
+        if not r.empty and cal.early_close([day])[0]:
+            r = r.assign(**half_day_ranges(cut, day))
+        if not r.empty:
+            fc = forecast_values(r, models)
+        elif cond is not None and cond["degraded_day"]:
+            notes.append("the data vendor marks this day as degraded: no forecast")
+        else:
+            notes.append("the forecast's inputs are not all known yet (a new contract or too little history)")
+    return fc, cond, notes
+
+
 def snapshot(bars: pd.DataFrame, at, cfg, models: dict | None = None) -> dict:
     """Everything the scanner would show at `at` (rounded down to a 5-minute close), computed from the bars before it only."""
     at = pd.Timestamp(at)
@@ -109,61 +174,38 @@ def snapshot(bars: pd.DataFrame, at, cfg, models: dict | None = None) -> dict:
     mod = int(qf.minute_of_day(pd.DatetimeIndex([at]))[0])
     halt = int(cal.halt_minute([day])[0])
     age = (at - cut.index[-1]).total_seconds() / 60 - 1  # minutes since the last bar closed
-
-    f5 = rs.add_research_columns(qr.add_columns(qf.build_features(cut, cfg, 5), 5))
-    now = f5[f5["avail"] == at]
-    row5 = now.iloc[-1] if len(now) else None
-
+    fc, cond, notes = snapshot_values(bars, at, cfg, models)
     policy, why = forecast_policy()
-    forecast, notes = {}, []
-    if not (vm.FIRST_DECISION <= mod < int(cal.entry_until_minute([day], cfg.session.entry_until_min, cfg.session.flat_by_min)[0])):
-        notes.append("outside the forecast model's hours (8:35 CT to an hour before flat-by): no forecast")
-    else:
-        frame = vm.build_vol_frame(_with_placeholder_hour(cut, at), cfg, EVENTS)
-        r = frame[frame["avail"] == at]
-        if r.empty:
-            if row5 is not None and bool(row5["degraded_day"]):
-                notes.append("the data vendor marks this day as degraded: no forecast")
-            else:
-                notes.append("the forecast's inputs are not all known yet (a new contract or too little history)")
-        else:
-            for h in vm.HORIZONS:
-                pts = {}
-                for name in ("HAR-style", "CatBoost", "time-of-day average"):
-                    m, (qlo, qhi) = models[(h, name)]
-                    cols = m.cols if isinstance(m, vm.Linear) else vm.features_for(h)
-                    if isinstance(m, vm.Linear) and r[cols].isna().any(axis=1).iloc[0]:
-                        continue
-                    p = float(m.predict(r)[0])
-                    pts[name] = {"range": round(float(np.exp(p)), 2), "low": round(float(np.exp(p + qlo)), 2), "high": round(float(np.exp(p + qhi)), 2)}
-                if policy in pts:
-                    usual = pts.get("time-of-day average", {}).get("range")
-                    forecast[f"{h}m"] = {**pts[policy], "model": policy, "usual for this time": usual,
-                                         "vs usual": round(pts[policy]["range"] / usual, 2) if usual else None,
-                                         "research comparison": {k: v["range"] for k, v in pts.items() if k != policy}}
 
+    forecast = {}
+    for h in vm.HORIZONS:
+        pts = {name: {"range": round(float(np.exp(p)), 2), "low": round(float(np.exp(lo)), 2), "high": round(float(np.exp(hi)), 2)}
+               for (hh, name), (p, lo, hi) in fc.items() if hh == h}
+        if policy in pts:
+            usual = pts.get("time-of-day average", {}).get("range")
+            forecast[f"{h}m"] = {**pts[policy], "model": policy, "usual for this time": usual,
+                                 "vs usual": round(pts[policy]["range"] / usual, 2) if usual else None,
+                                 "research comparison": {k: v["range"] for k, v in pts.items() if k != policy}}
     conditions = {}
-    if row5 is not None:
-        atr = float(row5["atr"]) if pd.notna(row5["atr"]) else np.nan
-        lv = {k: (None if pd.isna(row5[k]) else float(row5[k])) for k in ("pdh", "pdl", "onh", "onl", "or_high", "or_low")}
-        conditions = {"price": float(row5["c"]), "contract": str(row5["contract"]), "atr_5m": round(atr, 2),
-                      "vwap": round(float(row5["vwap"]), 2), "from_vwap_atr": round(float((row5["c"] - row5["vwap"]) / atr), 2) if atr == atr else None,
-                      "levels": lv, "gap_pct": None if pd.isna(row5["gap"]) else round(float(row5["gap"] / row5["prev_rth_close"] * 100), 2),
-                      "trend_15m": {1: "rising", -1: "falling", 0: "flat"}.get(int(np.sign(row5["ema_slope3"])), "unknown") if pd.notna(row5["ema_slope3"]) else "unknown",
-                      "relative_volume": None if pd.isna(row5["rel_vol"]) else round(float(row5["rel_vol"]), 2)}
+    if cond is not None:
+        r2 = lambda x: None if x is None else round(x, 2)
+        conditions = {"price": cond["price"], "contract": cond["contract"], "atr_5m": r2(cond["atr"]), "vwap": r2(cond["vwap"]),
+                      "from_vwap_atr": r2((cond["price"] - cond["vwap"]) / cond["atr"]) if cond["atr"] and cond["vwap"] is not None else None,
+                      "levels": {k: cond[k] for k in ("pdh", "pdl", "onh", "onl", "or_high", "or_low")}, "gap_pct": r2(cond["gap_pct"]),
+                      "trend_15m": {1: "rising", -1: "falling", 0: "flat"}.get(cond["trend"], "unknown"), "relative_volume": r2(cond["rel_vol"])}
     macro = vm.macro_days(EVENTS)
     today = [k.upper() for k in ("fomc", "cpi", "nfp") if day in macro[k]]
     if "FOMC" in today and policy != "CatBoost" and vm.FOMC_MINUTE - vm.HORIZONS[-1] <= mod < vm.FOMC_MINUTE and forecast:
         notes.append(f"FOMC statement at 13:00 CT falls inside the forecast window; the {policy} forecast does not account for it "
                      "(only the research CatBoost model has the calendar)")
-    regime = REGIME.get(int(row5["vol_bucket"]), "unknown") if row5 is not None and row5["vol_bucket"] >= 0 else "unknown"
+    regime = REGIME.get(cond["vol_bucket"], "unknown") if cond is not None else "unknown"
     allowed, refused = validated_setups()
     return {
         "at": at.tz_convert(CT).strftime("%Y-%m-%d %H:%M %Z"), "trading_day": str(day.date()),
         "session": {"minutes_to_halt": halt - mod, "early_close": bool(halt < qf.RTH_CLOSE), "halt": f"{halt // 60}:{halt % 60:02d} CT"},
         "data": {"last_bar_age_minutes": round(age, 1), "stale": bool(age > STALE_MINUTES)},
         "expected_range": forecast, "forecast_model": {"model": policy, "status": why},
-        "volatility_regime": {"label": regime, "atr_vs_usual": None if row5 is None or pd.isna(row5["atr_rel"]) else round(float(row5["atr_rel"]), 2)},
+        "volatility_regime": {"label": regime, "atr_vs_usual": None if cond is None or cond["atr_rel"] is None else round(cond["atr_rel"], 2)},
         "conditions": conditions, "macro_today": today,
         "setups": {"validated": [s["name"] for s in allowed], "refused": refused,
                    "directional_alerts": "enabled for the validated setups only" if allowed else "disabled: no setup has independently validated directional expectancy"},
