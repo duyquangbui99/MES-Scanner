@@ -1,7 +1,7 @@
 # MES scanner: design (Phase C)
 
-Status, 26 December 2026: the reporting logic exists and is tested on history (`quant/scanner.py`, `scripts/scanner_snapshot.py`). There is no
-live feed, no notification, no dashboard and no order path. This document fixes what the scanner may say, what has to be proven before each
+Status, 26 December 2026: the reporting logic exists and is tested on history (`quant/scanner.py`, `scripts/scanner_snapshot.py`); the replay
+parity harness passes; fresh data for pre-registration v2 is collected daily. There is no live feed, no notification, no dashboard and no order path. This document fixes what the scanner may say, what has to be proven before each
 part is switched on, and what a live version must reproduce.
 
 ## Hard limits
@@ -30,7 +30,7 @@ part is switched on, and what a live version must reproduce.
 |---|---|
 | Show the expected range to anyone but the researcher | Pre-registration v2 H1 passes on the first 250 fresh sessions after 2026-12-24 (skill over the time-of-day average, 80% coverage 75-85%, calibration slope 0.9-1.1) |
 | Use CatBoost instead of the HAR-style model | Pre-registration v2 H2 passes |
-| Any live display | The parity harness below passes on at least 20 replayed sessions, and the live feed matches the historical vendor's bars for price, volume and timestamps |
+| Any live display | The parity harness passes on at least 20 replayed sessions (**passed**: 24 sessions, 0 mismatches), and the live feed matches the historical vendor's bars for price, volume and timestamps (not done: no live feed chosen) |
 | Directional alerts for a setup | That setup's own pre-registered test passes on fresh data, net of costs MEASURED from trades data (not the 1-tick assumption), and it is entered in the registry |
 | Notifications (Discord or other) | All of the above that apply; text comes only from `render`, which never contains a trade instruction |
 
@@ -63,9 +63,24 @@ part is switched on, and what a live version must reproduce.
 5. **Finished bars only.** A bar still forming is never used.
 6. **Same models.** The scanner loads `models/vol_v2`; their hashes are registered (pre-registration v2) and must match.
 
-**Parity harness (to build before any live display):** replay stored 1-minute bars one minute at a time, call `snapshot()` at every 5-minute
-close using only the bars received so far, and require the result to equal the batch computation for the same moments, for at least 20 sessions
-including a roll day, a half day and an FOMC day.
+**Parity harness (built, `quant/replay.py`, `scripts/replay_parity.py`):** replays stored 1-minute bars one at a time into an engine that keeps
+only the 50 sessions before the day, and at every 5-minute close in the forecast hours compares every unrounded value behind the snapshot
+(twelve forecasts with intervals, price, ATR, VWAP, six levels, gap, trend, relative volume, volatility) with the research's batch frames.
+Result on 26 Dec 2026 (`reports/replay/parity.md`): **1,491 snapshots over 24 sessions, 0 mismatched values**, 0.17 s per snapshot; the sessions
+include two roll days, both kinds of half day, two FOMC days, CPI and jobs-report days, both daylight-saving Mondays and a high-volatility day.
+`tests/test_replay.py` proves it fails when look-ahead or the half-day fix below is removed.
+
+It found one real break, now fixed in the scanner: on a half day, `volmodel.session_ranges` takes the previous-sessions range features from the
+NEXT full session's row, which exists in batch but not live, so a live scanner had them blank and its forecasts differed. The batch values are
+correct (past data only), so the research and pre-registration v2 are unaffected; because `volmodel.py` is frozen by v2, `scanner.half_day_ranges`
+computes the same values causally. Fold the fix into `volmodel.py` at the next registration.
+
+## Fresh data for pre-registration v2 (running)
+
+`scripts/update_fresh_data.py`, scheduled daily at 6:30 by `scripts/schedule-fresh-data.sh` (launchd), downloads each complete UTC day of MES
+bars after 2026-12-24 as its own file in `data/raw` (it refuses if any files would overlap), refreshes the vendor's degraded-day list, and writes
+the count of fresh sessions to `data/fresh_status.json`. It never evaluates: at 60, 125 and 250 sessions it prints the command to run, and
+running it stays a deliberate step. Do not use `scripts/fetch_databento.py` for dates after 2026-12-24 (its year files would overlap the day files).
 
 ## Failure modes and what the scanner does
 
