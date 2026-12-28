@@ -8,9 +8,9 @@ nothing it logs counts toward, or is used by, the pre-registered evaluation.
 | Phase | What | Status |
 |---|---|---|
 | D0 | Pre-registration v3 (safeguards A1-A7), v2 withdrawn before any fresh data | Done, registered 26 Dec 2026 |
-| D1 | Feed contract and the Replay feed with injected faults | Done (this note) |
-| D2 | Ingestion: validation, dedupe, gaps and backfill, stale detection, contract roll, live bar store | Next |
-| D3-D4 | Forecast log; realized 15/30/60-minute outcomes | |
+| D1 | Feed contract and the Replay feed with injected faults | Done |
+| D2 | Ingestion: validation, dedupe, gaps and backfill, stale detection, contract roll, live bar store | Done |
+| D3-D4 | Forecast log; realized 15/30/60-minute outcomes; next-morning shadow runner | Done |
 | D5 | Local dashboard (127.0.0.1): forecast accuracy, calibration, regime, data freshness, feed health | |
 | D7 | Runner and a health/hash check | |
 
@@ -36,6 +36,88 @@ drop) and stalls (connected but silent, then a burst).
   back with exactly the stored values (the feed carries volume as a float, the store as an integer: converting is ingestion's job).
 - `--demo` injects every fault into one session and reports what arrived.
 - Only development data (`data/clean`) is replayed. Fresh data after 2026-12-24 is not.
+
+## D2: ingestion (`live/ingest.py`, `live/store.py`)
+
+**Store.** The store is a SQLite file of the shadow scanner's own, kept apart from the research data. It holds:
+- **bars:** one row per contract and minute, the first copy received, with its source, arrival time and a backfill flag;
+- **conflicts:** later copies of a stored minute with different values;
+- **rejects:** bars the validator refused, with the reasons;
+- **events:** connections, gaps, backfills, stale and fresh;
+- **holes:** front-month minutes that did not arrive in time, and how each was resolved.
+
+**Ingestor.** It is seeded with the clean history up to its last session and every contract's raw bars for that session (the volume roll
+needs them). It then works as follows:
+- **Validate and dedupe.** Calendar spreads, which a parent-symbol feed always includes, are skipped and counted. Bars the validator
+  refuses are kept for review and never used. A repeat is ignored. A copy with different values keeps the
+  first and is logged. A late or out-of-order bar fills its minute.
+- **Contract roll.** Each live day trades the latest-expiring contract among the history's last contract and every previous session's
+  volume leader. That is the same running rule as `quant/data.front_months`. A roll starts a new segment.
+- **Holes.** A front-month minute is a hole if it hasn't arrived 30 seconds after it finished. With a backfill source, each run of missing
+  minutes is fetched once (with up to 3 tries). What comes back is stored and flagged as backfilled; a minute with nothing is a quiet minute,
+  meaning no trades. Without a backfill, a hole inside RTH, or an overnight run of 5 minutes or more, is an unverified gap. A shorter
+  overnight run is assumed quiet, as the research's data checks do. A late bar resolves its hole.
+- **Stale.** The feed is stale only inside RTH: when it is disconnected, or when there has been no front-month bar for more than 2 minutes.
+  Overnight silence is normal. A change between stale and fresh is logged once.
+- **`frame(until)`.** Returns the history plus the live days in the research's exact layout and types, ready for `quant/scanner.py`.
+- **`ready(at, now)`.** Lists what stops a forecast at `at` from being trusted: a stale feed, or any front-month minute before `at` that is
+  neither stored nor resolved. That includes the last bar, if it hasn't arrived yet.
+
+**Checks.**
+- `tests/test_live_ingest.py` (17 tests): exact rebuild of the research bars, the roll, duplicates and conflicts, late bars, invalid bars,
+  backfill, quiet minutes, holes without a backfill, failing backfills, a reconnect with resend and overlap, a lost outage, stale only in
+  RTH, and the store surviving a restart.
+- `scripts/ingest_rehearsal.py` replays the raw bars of the 24 parity sessions, every contract and spreads included, through the feed and
+  the ingestor. It does this clean, and again with faults injected (duplicates, a conflict, dropped bars, late bars, an outage with resend
+  and overlap, a lost outage, a stall) and a backfill. Each rebuilt session must equal the clean research bars exactly. It reads raw rows up
+  to 2026-03-24 only. Result: all 48 replays are exact. In the fault runs, every injected conflict is logged and the first copy is kept.
+  Real data produced 0 rejected bars, 0–670 spreads a day, and the old 15:15-15:30 CT pause (before mid-2021) resolves as quiet minutes.
+
+**Real backfill source.** This is not built yet. The `Backfill` interface takes Databento historical (the daily job's vendor) when a live
+feed is chosen. Its one requirement is to raise if the requested minutes aren't available yet, so that a missing minute is never mistaken
+for a quiet one.
+
+## D3-D4: forecasts and outcomes (`live/forecasts.py`, `live/outcomes.py`, `live/shadow.py`)
+
+**How it runs: the next-morning shadow, with no data bought.** `scripts/shadow_day.py` takes each finished fresh session that the daily
+download (`scripts/update_fresh_data.py`) has fetched and that isn't in the log yet. It replays the session's raw bars through the Replay
+feed and the ingestor, with the download itself as the backfill source (a minute missing from the vendor's record is a minute without
+trades). It makes a decision at every 5-minute close, 5 seconds after it, on what had arrived by then. The forecasts are the ones a live
+scanner would have made, because the loop and the code are the same and only the clock is virtual. A live feed would plug into the same
+`run_session`.
+
+**Decision log.** Every decision time is logged once, including refused ones and their reasons. Each row holds:
+- the trading day, when it was computed, the mode and the source;
+- the contract, whether the data was ready, the data's age, and the backfilled bars so far;
+- a hash of every bar the forecast saw, and the model inputs (never the targets);
+- the market conditions, the scanner's notes, and the forecast policy;
+- the hash of the registered model files, and the git commit (marked dirty if the working tree had changes).
+
+Every model's forecast for 15, 30 and 60 minutes is stored with its 80% interval, and `shown` marks the policy's model. Running a day again
+changes nothing. The runner refuses to start if any file registered by pre-registration v3 has changed.
+
+**Outcomes.** Each outcome is the volatility model's own target: the high minus the low over the h minutes from the decision bar's open.
+- It is computed only once real data covers the whole window. The research grid makes a missing minute flat, so a partial window would
+  give a wrong range.
+- A window whose minutes stay missing for 30 minutes is logged as invalid, not guessed. So is one the research has no outcome for.
+- Each outcome records its quiet minutes and backfilled bars.
+
+**Sealed until pre-registration v3 is judged.** Every fresh session the shadow scanner runs on is also one of the 250 sessions v3's decisive
+test will use. The shadow code therefore stores outcomes but computes no accuracy, skill, coverage or calibration, and the runner prints
+counts only. A test checks that `live/` contains no such computation. Showing accuracy is a decision for the dashboard (D5): it would be an
+extra look at the decisive data, which v3 limits to its two interim looks.
+
+**Checks.**
+- `tests/test_live_shadow.py` (8 tests) covers:
+  - logged forecasts and outcomes equal to the batch research, and the reproduction fields;
+  - running a day again;
+  - missing data, which logs the decision with its reasons and no forecast;
+  - outcomes waiting for their window;
+  - a window with missing minutes, which is marked invalid;
+  - the sealing test.
+- `scripts/shadow_day.py --rehearse` runs six development sessions through the loop: FOMC, a roll day, both kinds of half day, the day after
+  a holiday session, and an ordinary day. Every logged forecast and outcome equals the research's batch values. On a roll's first day,
+  neither the research nor the shadow has a forecast.
 
 ## Real-time sources
 

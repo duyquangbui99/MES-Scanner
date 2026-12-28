@@ -126,25 +126,30 @@ def condition_values(row5: pd.Series) -> dict:
 
 def snapshot_values(bars: pd.DataFrame, at: pd.Timestamp, cfg, models: dict) -> tuple[dict, dict | None, list[str]]:
     """The unrounded numbers behind a snapshot, from the bars before `at` only: (forecasts, conditions, notes)."""
+    return snapshot_parts(bars, at, cfg, models)[:3]
+
+
+def snapshot_parts(bars: pd.DataFrame, at: pd.Timestamp, cfg, models: dict) -> tuple[dict, dict | None, list[str], pd.Series | None]:
+    """snapshot_values plus the volatility-frame row the forecasts were made from (None when there is none): the shadow log keeps it."""
     cut = bars[bars.index < at]
     day = cut["trading_day"].iloc[-1]
     mod = int(qf.minute_of_day(pd.DatetimeIndex([at]))[0])
     f5 = rs.add_research_columns(qr.add_columns(qf.build_features(cut, cfg, 5), 5))
     now = f5[f5["avail"] == at]
     cond = condition_values(now.iloc[-1]) if len(now) else None
-    fc, notes = {}, []
+    fc, notes, row = {}, [], None
     if not (vm.FIRST_DECISION <= mod < int(cal.entry_until_minute([day], cfg.session.entry_until_min, cfg.session.flat_by_min)[0])):
         notes.append("outside the forecast model's hours (8:35 CT to an hour before flat-by): no forecast")
     else:
         frame = vm.build_vol_frame(_with_placeholder_hour(cut, at), cfg, EVENTS)
         r = frame[frame["avail"] == at]
         if not r.empty:
-            fc = forecast_values(r, models)
+            fc, row = forecast_values(r, models), r.iloc[0]
         elif cond is not None and cond["degraded_day"]:
             notes.append("the data vendor marks this day as degraded: no forecast")
         else:
             notes.append("the forecast's inputs are not all known yet (a new contract or too little history)")
-    return fc, cond, notes
+    return fc, cond, notes, row
 
 
 def snapshot(bars: pd.DataFrame, at, cfg, models: dict | None = None) -> dict:
