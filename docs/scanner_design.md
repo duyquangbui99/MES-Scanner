@@ -1,7 +1,8 @@
 # MES scanner: design (Phase C)
 
 Status, 26 December 2026: the reporting logic exists and is tested on history (`quant/scanner.py`, `scripts/scanner_snapshot.py`); the replay
-parity harness passes; fresh data for pre-registration v2 is collected daily. There is no live feed, no notification, no dashboard and no order path. This document fixes what the scanner may say, what has to be proven before each
+parity harness passes; fresh data for pre-registration v3 is collected daily (v2 was withdrawn before any fresh data, see
+`preregistration/vol_model_v3.md`). There is no live feed, no notification, no dashboard and no order path. This document fixes what the scanner may say, what has to be proven before each
 part is switched on, and what a live version must reproduce.
 
 ## Hard limits
@@ -16,8 +17,8 @@ part is switched on, and what a live version must reproduce.
 
 | Output | Content | Source | Status |
 |---|---|---|---|
-| Expected range | Next 15, 30 and 60 minutes' high-low range in points, with an 80% interval, and how it compares with the usual range at this time | frozen models (`models/vol_v2`), features from `quant/volmodel.py` | Development: well calibrated, ~50% better than the time-of-day average. Display is provisional until pre-registration v2 is judged (H1) |
-| Forecast model | HAR-style regression, or CatBoost if pre-registration v2's H2 passes | `forecast_policy` reads the logged result | HAR-style (provisional) |
+| Expected range | Next 15, 30 and 60 minutes' high-low range in points, with an 80% interval, and how it compares with the usual range at this time | frozen models (`models/vol_v2`), features from `quant/volmodel.py` | Development: well calibrated, ~50% better than the time-of-day average. Display is provisional until pre-registration v3 is judged (H1) |
+| Forecast model | HAR-style regression, or CatBoost if pre-registration v3's H2 passes | `forecast_policy` reads only the logged decisive result (`prereg:vol_model_v3:result`; interims never switch it) | HAR-style (provisional) |
 | Volatility regime | Low / normal / high: 5-minute ATR against its usual level at this time over the previous 20 sessions | `features`, `research.add_research_columns` | Descriptive |
 | Uncertainty | The 80% interval; the model status; data staleness (last bar more than 2 minutes old); missing inputs; hours outside the model's range (it is trained on 8:35 CT to an hour before flat-by) | `snapshot` | Built |
 | Market conditions | Price and contract, distance from session VWAP in ATRs, previous-day and overnight high/low, the opening range (from 9:00), the gap, 15m trend direction, relative volume | the research feature code, availability-masked | Descriptive |
@@ -28,8 +29,8 @@ part is switched on, and what a live version must reproduce.
 
 | Capability | Gate |
 |---|---|
-| Show the expected range to anyone but the researcher | Pre-registration v2 H1 passes on the first 250 fresh sessions after 2026-12-24 (skill over the time-of-day average, 80% coverage 75-85%, calibration slope 0.9-1.1) |
-| Use CatBoost instead of the HAR-style model | Pre-registration v2 H2 passes |
+| Show the expected range to anyone but the researcher | Pre-registration v3 H1 passes on the first 250 complete fresh sessions after 2026-12-24 (skill over the time-of-day average, 80% coverage 75-85%, calibration slope 0.9-1.1) |
+| Use CatBoost instead of the HAR-style model | Pre-registration v3 H2 passes |
 | Any live display | The parity harness passes on at least 20 replayed sessions (**passed**: 24 sessions, 0 mismatches), and the live feed matches the historical vendor's bars for price, volume and timestamps (not done: no live feed chosen) |
 | Directional alerts for a setup | That setup's own pre-registered test passes on fresh data, net of costs MEASURED from trades data (not the 1-tick assumption), and it is entered in the registry |
 | Notifications (Discord or other) | All of the above that apply; text comes only from `render`, which never contains a trade instruction |
@@ -61,7 +62,7 @@ part is switched on, and what a live version must reproduce.
    restart at the roll, as in the backtest. A back-adjusted continuous feed would not match.
 4. **Calendar.** Early-close halts and entry cut-offs from `quant/calendar.py`. Days the calendar does not know are treated as normal and flagged.
 5. **Finished bars only.** A bar still forming is never used.
-6. **Same models.** The scanner loads `models/vol_v2`; their hashes are registered (pre-registration v2) and must match.
+6. **Same models.** The scanner loads `models/vol_v2`; their hashes are registered (pre-registration v3, the same files v2 registered) and must match.
 
 **Parity harness (built, `quant/replay.py`, `scripts/replay_parity.py`):** replays stored 1-minute bars one at a time into an engine that keeps
 only the 50 sessions before the day, and at every 5-minute close in the forecast hours compares every unrounded value behind the snapshot
@@ -70,16 +71,19 @@ Result on 26 Dec 2026 (`reports/replay/parity.md`): **1,491 snapshots over 24 se
 include two roll days, both kinds of half day, two FOMC days, CPI and jobs-report days, both daylight-saving Mondays and a high-volatility day.
 `tests/test_replay.py` proves it fails when look-ahead or the half-day fix below is removed.
 
-It found one real break, now fixed in the scanner: on a half day, `volmodel.session_ranges` takes the previous-sessions range features from the
-NEXT full session's row, which exists in batch but not live, so a live scanner had them blank and its forecasts differed. The batch values are
-correct (past data only), so the research and pre-registration v2 are unaffected; because `volmodel.py` is frozen by v2, `scanner.half_day_ranges`
-computes the same values causally. Fold the fix into `volmodel.py` at the next registration.
+It found one real break: on a half day, `volmodel.session_ranges` took the previous-sessions range features from the NEXT full session's row,
+which exists in batch but not live, so a live scanner had them blank and its forecasts differed. The batch values were correct (past data only).
+Pre-registration v3 folded the fix into `volmodel.py` (each day reads the last full session strictly before it); the new code gives bit-identical
+values on all 1,779 development days and a bit-identical feature frame, so the v2 models are unchanged. The scanner's temporary workaround
+(`scanner.half_day_ranges`) is gone.
 
-## Fresh data for pre-registration v2 (running)
+## Fresh data for pre-registration v3 (running)
 
 `scripts/update_fresh_data.py`, scheduled daily at 6:30 by `scripts/schedule-fresh-data.sh` (launchd), downloads each complete UTC day of MES
 bars after 2026-12-24 as its own file in `data/raw` (it refuses if any files would overlap), refreshes the vendor's degraded-day list, and writes
-the count of fresh sessions to `data/fresh_status.json`. It never evaluates: at 60, 125 and 250 sessions it prints the command to run, and
+the count of complete fresh sessions to `data/fresh_status.json`, with the reason each other day does not count (`quant/prereg.py`: the
+session's RTH is over in the data, at least 90% of its RTH minutes are present, and it is not degraded; the evaluator uses the same function).
+It never evaluates: at 60, 125 and 250 sessions it prints the command to run, and
 running it stays a deliberate step. Do not use `scripts/fetch_databento.py` for dates after 2026-12-24 (its year files would overlap the day files).
 
 ## Failure modes and what the scanner does

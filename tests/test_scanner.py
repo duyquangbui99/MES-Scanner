@@ -63,7 +63,9 @@ def test_only_a_setup_with_a_passed_logged_preregistration_can_alert(tmp_path):
 def test_the_forecast_model_follows_the_preregistration(tmp_path):
     log = tmp_path / "log.jsonl"
     assert sc.forecast_policy(log)[0] == "HAR-style" and "provisional" in sc.forecast_policy(log)[1]
-    entry = lambda h1, h2: json.dumps({"name": "prereg:vol_model_v2:result:forward-1", "results": {"H1 usable forecast": h1, "H2 beats HAR-style": h2}})
+    entry = lambda h1, h2: json.dumps({"name": "prereg:vol_model_v3:result", "results": {"H1 usable forecast": h1, "H2 beats HAR-style": h2}})
+    log.write_text(json.dumps({"name": "prereg:vol_model_v3:interim-125", "results": {"H1 usable forecast": True, "H2 beats HAR-style": True}}))
+    assert sc.forecast_policy(log)[0] == "HAR-style"      # an interim look never switches the model
     log.write_text(entry(True, True))
     assert sc.forecast_policy(log)[0] == "CatBoost"
     log.write_text(entry(True, False))

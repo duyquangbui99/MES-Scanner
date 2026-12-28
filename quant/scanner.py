@@ -6,7 +6,7 @@ needs a setup in config/validated_setups.yaml whose pre-registered out-of-sample
 broker connection.
 
 Parity: every number comes from the same code the research used (quant/features.py, quant/volmodel.py, the frozen models in models/vol_v2).
-The volatility features are built by the registered `volmodel.build_vol_frame`, which also builds targets and so needs the next hour of bars;
+The volatility features are built by the registered `volmodel.build_vol_frame` (pre-registration v3), which also builds targets and so needs the next hour of bars;
 the scanner gives it a flat placeholder hour after `at`. That cannot change the forecast because no feature reads the future (tests/test_volmodel.py
 and tests/test_scanner.py cut the data and check), and the placeholder never reaches the report.
 """
@@ -55,18 +55,22 @@ def load_models(model_dir: Path = MODEL_DIR) -> dict:
     return out
 
 
+PREREG = "vol_model_v3"  # v2 was withdrawn before any fresh data (preregistration/vol_model_v3.md)
+
+
 def forecast_policy(log: Path = LOG) -> tuple[str, str]:
-    """Which forecast the scanner shows, as pre-registration v2 decided: CatBoost only if both hypotheses passed; HAR-style otherwise."""
+    """Which forecast the scanner shows, as pre-registration v3 decides: CatBoost only if both hypotheses passed; HAR-style otherwise.
+    Only the decisive result counts; an interim look never changes the policy."""
     rows = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
-    res = [r for r in rows if r["name"].startswith("prereg:vol_model_v2:result:")]
+    res = [r for r in rows if r["name"] == f"prereg:{PREREG}:result"]
     if not res:
-        return "HAR-style", "provisional: pre-registration v2 not yet judged (needs 250 fresh sessions)"
+        return "HAR-style", "provisional: pre-registration v3 not yet judged (needs 250 complete fresh sessions)"
     v = res[-1]["results"]
     if v.get("H1 usable forecast") and v.get("H2 beats HAR-style"):
-        return "CatBoost", "validated by pre-registration v2 (H1 and H2 passed)"
+        return "CatBoost", "validated by pre-registration v3 (H1 and H2 passed)"
     if v.get("H1 usable forecast"):
-        return "HAR-style", "pre-registration v2: forecasts usable, CatBoost did not beat HAR-style"
-    return "HAR-style", "UNVALIDATED: pre-registration v2 found the forecast unusable; shown for research only"
+        return "HAR-style", "pre-registration v3: forecasts usable, CatBoost did not beat HAR-style"
+    return "HAR-style", "UNVALIDATED: pre-registration v3 found the forecast unusable; shown for research only"
 
 
 def validated_setups(registry: Path = REGISTRY, log: Path = LOG) -> tuple[list[dict], list[str]]:
@@ -120,23 +124,6 @@ def condition_values(row5: pd.Series) -> dict:
             "atr_rel": na(row5["atr_rel"]), "vol_bucket": int(row5["vol_bucket"]), "degraded_day": bool(row5["degraded_day"])}
 
 
-def half_day_ranges(cut: pd.DataFrame, day: pd.Timestamp) -> dict:
-    """The previous-sessions range features for an early-close day, computed from finished sessions only.
-
-    volmodel.session_ranges gives a half day the values of the NEXT full session's row, which in batch exists (later data) but live does not,
-    so a live frame would have them blank (found by the replay harness). The values themselves are past data: the last full session's range and
-    the mean of the last 5 (at least 4) and 20 (at least 15) full sessions before the day. volmodel.py is frozen by pre-registration v2, so the
-    scanner computes them here; scripts/replay_parity.py checks they equal the batch values."""
-    mod = qf.minute_of_day(cut.index)
-    rth = cut[(mod >= qf.RTH_OPEN) & (mod < qf.RTH_CLOSE) & (cut["trading_day"] < day).to_numpy()]
-    d = rth.groupby("trading_day").agg(h=("h", "max"), l=("l", "min"))
-    full = (d["h"] - d["l"])[~cal.early_close(d.index)]
-    mean = lambda k, need: float(full.tail(k).mean()) if len(full) >= need else np.nan
-    return {"log_day_prev": float(vm._log(full.iloc[-1])) if len(full) else np.nan,
-            "log_day_m5": float(vm._log(mean(5, 4))) if len(full) >= 4 else np.nan,
-            "log_day_m20": float(vm._log(mean(20, 15))) if len(full) >= 15 else np.nan}
-
-
 def snapshot_values(bars: pd.DataFrame, at: pd.Timestamp, cfg, models: dict) -> tuple[dict, dict | None, list[str]]:
     """The unrounded numbers behind a snapshot, from the bars before `at` only: (forecasts, conditions, notes)."""
     cut = bars[bars.index < at]
@@ -151,8 +138,6 @@ def snapshot_values(bars: pd.DataFrame, at: pd.Timestamp, cfg, models: dict) -> 
     else:
         frame = vm.build_vol_frame(_with_placeholder_hour(cut, at), cfg, EVENTS)
         r = frame[frame["avail"] == at]
-        if not r.empty and cal.early_close([day])[0]:
-            r = r.assign(**half_day_ranges(cut, day))
         if not r.empty:
             fc = forecast_values(r, models)
         elif cond is not None and cond["degraded_day"]:

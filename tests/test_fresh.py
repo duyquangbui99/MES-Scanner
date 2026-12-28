@@ -25,11 +25,12 @@ def test_overlapping_files_are_reported(tmp_path):
 
 
 def test_fresh_sessions_count_only_days_after_the_holdout_with_a_real_session():
-    days = [pd.Timestamp(d) for d in ("2026-12-23", "2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30")]
+    days = [pd.Timestamp(d) for d in ("2026-12-23", "2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31")]
     bars = sessions(days, seed=1)
     bars.loc[bars["trading_day"] == pd.Timestamp("2026-12-29"), "degraded"] = True
     got = fr.fresh_sessions(bars)
-    assert got == [pd.Timestamp("2026-12-28"), pd.Timestamp("2026-12-30")]  # the 24th is holdout, the 29th degraded
+    # the 24th is holdout, the 29th degraded; the 31st's session (synthetic bars end at 16:00 CT) is over too
+    assert got == [pd.Timestamp("2026-12-28"), pd.Timestamp("2026-12-30"), pd.Timestamp("2026-12-31")]
 
 
 def test_milestones():
