@@ -1,4 +1,4 @@
-"""Download MES 1-minute bars after the spent holdout, one UTC day per file, and report how many fresh sessions pre-registration v2 has.
+"""Download MES 1-minute bars after the spent holdout, one UTC day per file, and report how many complete fresh sessions pre-registration v3 has.
 
     uv run python scripts/update_fresh_data.py             # fetch every complete missing day, refresh the vendor's degraded-day list, report
     uv run python scripts/update_fresh_data.py --dry-run   # show what would be fetched and what it would cost; fetch nothing
@@ -102,17 +102,20 @@ def main() -> int:
     bars = qd.flag_degraded(bars, json.loads((ROOT / "data" / "degraded_days.json").read_text())["days"])
     sessions = fr.fresh_sessions(bars)
     status = fr.milestone_status(len(sessions))
+    from quant import prereg as pr
+    table = pr.sessions_table(bars)
+    status["not_counted"] = {str(d.date()): r for d, r in table.loc[~table["complete"], "reason"].items()}
     if sessions:
         expected = [d for d in fr.expected_sessions(sessions[0], sessions[-1]) if d > fr.FRESH_AFTER]
         status["missing_sessions"] = [d.date().isoformat() for d in expected if d not in set(sessions)]
         status["first"], status["last"] = sessions[0].date().isoformat(), sessions[-1].date().isoformat()
     status["updated"] = datetime.now().isoformat(timespec="seconds")
     (ROOT / "data" / "fresh_status.json").write_text(json.dumps(status, indent=1))
-    print(f"fresh sessions for pre-registration v2: {status['fresh_sessions']} (next milestone {status['next_milestone']}, "
+    print(f"complete fresh sessions for pre-registration v3: {status['fresh_sessions']} (next milestone {status['next_milestone']}, "
           f"{status['sessions_to_next']} to go)" + (f"; MISSING from the vendor: {status['missing_sessions']}" if status.get("missing_sessions") else ""))
     for m in status["reached"]:
-        cmd = "--evaluate" if m == fr.MILESTONES[-1] else "--evaluate --interim"
-        print(f"  milestone {m} reached: when ready, run  uv run python scripts/test_vol_model.py {cmd}")
+        kind = {60: "interim-60", 125: "interim-125", 250: "result"}[m]
+        print(f"  milestone {m} reached: when ready, run  uv run python scripts/test_vol_model_v3.py --evaluate {kind}  (each runs once)")
     return 0
 
 

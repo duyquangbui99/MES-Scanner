@@ -1,7 +1,7 @@
-"""Fresh MES data after the spent holdout: which days are on disk, which are missing, and how many sessions pre-registration v2 has so far.
+"""Fresh MES data after the spent holdout: which days are on disk, which are missing, and how many sessions pre-registration v3 has so far.
 
-Fresh 1-minute bars are stored one UTC day per file in data/raw (`MES_<day>_<next day>.parquet`), the same naming and folder the frozen
-evaluation reads (scripts/test_vol_model.py loads every MES_*.parquet there). Files must never overlap: two files covering the same day would
+Session counting lives in quant/prereg.py (one definition for the status, the evaluator and the live runner). Fresh 1-minute bars are stored one UTC day per file in data/raw (`MES_<day>_<next day>.parquet`), the same naming and folder the frozen
+evaluation reads (scripts/test_vol_model_v3.py loads every MES_*.parquet there). Files must never overlap: two files covering the same day would
 duplicate bars. Nothing here computes an outcome or a forecast; it only counts.
 """
 
@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pandas as pd
 
-FRESH_AFTER = pd.Timestamp("2026-12-24")  # the last day of the spent holdout
-MILESTONES = (60, 125, 250)  # interim, interim, decisive (preregistration/vol_model_v2.md)
+from quant import prereg as pr
+
+FRESH_AFTER = pr.FRESH_AFTER  # the last day of the spent holdout
+MILESTONES = tuple(pr.MILESTONES.values())  # interim, interim, decisive (preregistration/vol_model_v3.md)
 NAME = re.compile(r"^(?P<root>[A-Z]+)_(?P<lo>\d{4}-\d{2}-\d{2})_(?P<hi>\d{4}-\d{2}-\d{2})\.parquet$")
 
 
@@ -48,15 +50,8 @@ def day_file(root: str, day: pd.Timestamp) -> str:
 
 
 def fresh_sessions(bars: pd.DataFrame, after: pd.Timestamp = FRESH_AFTER) -> list[pd.Timestamp]:
-    """Trading days after `after` with an 8:30-15:00 CT session in the bars and not marked degraded: the sessions pre-registration v2 counts."""
-    from quant import features as qf
-
-    mod = qf.minute_of_day(bars.index)
-    rth = bars[(mod >= qf.RTH_OPEN) & (mod < qf.RTH_CLOSE) & (bars["trading_day"] > after).to_numpy()]
-    if "degraded" in rth:
-        bad = set(rth.loc[rth["degraded"], "trading_day"])
-        rth = rth[~rth["trading_day"].isin(bad)]
-    return sorted(rth["trading_day"].unique())
+    """The complete fresh sessions pre-registration v3 counts: the same function the evaluator uses (quant/prereg.py)."""
+    return pr.completed_sessions(bars, after)
 
 
 def expected_sessions(first: pd.Timestamp, last: pd.Timestamp) -> list[pd.Timestamp]:

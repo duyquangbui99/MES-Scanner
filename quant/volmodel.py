@@ -70,14 +70,15 @@ def session_ranges(bars: pd.DataFrame) -> pd.DataFrame:
     d = rth.groupby("trading_day").agg(h=("h", "max"), l=("l", "min"))
     d["range"] = d["h"] - d["l"]
     full = d[~cal.early_close(d.index)]["range"]
-    prev = pd.DataFrame({"day_prev": full.shift(), "day_m5": full.rolling(5, min_periods=4).mean().shift(),
-                         "day_m20": full.rolling(20, min_periods=15).mean().shift()})
+    # value at full session j = the statistic over sessions up to and including j (the same rolling arithmetic as v2, so values are bit-identical)
+    upto = pd.DataFrame({"day_prev": full, "day_m5": full.rolling(5, min_periods=4).mean(), "day_m20": full.rolling(20, min_periods=15).mean()})
     all_days = pd.Index(sorted(bars["trading_day"].unique()))
-    # a day takes the values computed for the next full session at or after it (a half day uses the full sessions before it)
-    pos = prev.index.searchsorted(all_days, side="left")
-    ok = pos < len(prev)
-    out = pd.DataFrame(np.nan, index=all_days, columns=prev.columns)
-    out.loc[all_days[ok]] = prev.to_numpy()[pos[ok]]
+    # pre-registration v3 (audit A7): each day takes the values of the last full session strictly BEFORE it, which a live process has too.
+    # v2 looked up the NEXT full session's row instead, identical in batch but missing live on a half day.
+    k = full.index.searchsorted(all_days, side="left")  # full sessions before each day
+    ok = k > 0
+    out = pd.DataFrame(np.nan, index=all_days, columns=upto.columns)
+    out.loc[all_days[ok]] = upto.to_numpy()[k[ok] - 1]
     return out
 
 

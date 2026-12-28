@@ -1,5 +1,12 @@
 # Pre-registration v2: frozen volatility forecasts on fresh MES data
 
+> **WITHDRAWN on 2026-12-26, before any fresh data, and superseded by [`vol_model_v3.md`](vol_model_v3.md).** An audit of this
+> pre-registration's safeguards found gaps (partial and degraded sessions counted, a second decisive run possible under another label, unlimited
+> interim looks, an unfrozen degraded-day list, a half-day lookup that worked only in batch). No evaluation was ever run under v2 (0 complete
+> fresh sessions existed); the withdrawal is logged as `prereg:vol_model_v2:withdrawn`. Hypotheses, thresholds and models carry over to v3
+> unchanged. This notice is the only edit to this file, which is why its hash no longer matches v2's registration (and `scripts/test_vol_model.py`
+> therefore refuses to run).
+
 Written 2026-12-26, after the development study (`reports/volmodel/report.md`, MES 2019-05 to 2026-03-24, walk-forward 2021-2026) and BEFORE any
 MES data after 2026-12-24 has been downloaded. `scripts/test_vol_model.py --freeze` trains the models, saves them in `models/vol_v2/`, and logs the
 hashes of this file, the code, the configuration and the saved models. The evaluation refuses to run if any of them change, refuses a window it
