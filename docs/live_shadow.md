@@ -1,0 +1,61 @@
+# Live shadow scanner (Phase D): research only
+
+The shadow scanner runs the frozen volatility forecasts on bars as they arrive, logs every forecast, and later scores it against what
+happened. It never trades: no broker connection, no order code, no BUY or SELL text (`tests/test_live_feeds.py` checks the `live/` package
+for all three). Its results are kept apart from pre-registration v3: it never writes `data/raw`, `models/` or `experiments/log.jsonl`, and
+nothing it logs counts toward, or is used by, the pre-registered evaluation.
+
+| Phase | What | Status |
+|---|---|---|
+| D0 | Pre-registration v3 (safeguards A1-A7), v2 withdrawn before any fresh data | Done, registered 26 Dec 2026 |
+| D1 | Feed contract and the Replay feed with injected faults | Done (this note) |
+| D2 | Ingestion: validation, dedupe, gaps and backfill, stale detection, contract roll, live bar store | Next |
+| D3-D4 | Forecast log; realized 15/30/60-minute outcomes | |
+| D5 | Local dashboard (127.0.0.1): forecast accuracy, calibration, regime, data freshness, feed health | |
+| D7 | Runner and a health/hash check | |
+
+There is no Discord step: alerts appear on the dashboard.
+
+## D1: feeds (`live/feeds/`)
+
+**Contract (`base.py`).** A feed yields finished 1-minute bars (`Bar`: UTC open time, contract, o h l c v, source, arrival time) and
+connection events (`FeedEvent`: connected or disconnected). It delivers every outright contract it gets, not only the front month, because
+the volume roll rule needs them all. It does not clean, dedupe or fill: ingestion does that once for every source. `problems(bar)` names
+anything that makes a bar unusable: a bar received before it finished, a time not on the minute or not UTC, a spread or another root,
+high/low not containing open/close, a missing or non-positive price, a missing, negative or fractional volume. `FeedStatus` keeps what the
+runner needs: connected, last message, newest bar, bar count, reconnects, and lag (how far the newest bar's close is behind now).
+
+**Replay feed (`replay.py`).** Plays stored bars as a live source would deliver them: each bar when it finishes (plus optional latency), on
+a virtual clock (a session in milliseconds) or paced in real time. `Faults` injects, on purpose: identical duplicates, conflicting second
+copies, dropped bars, late (out-of-order) bars, outages (bars lost, or resent on reconnect, optionally repeating the last minutes before the
+drop) and stalls (connected but silent, then a burst).
+
+**Checks.**
+- `tests/test_live_feeds.py` has one test per fault, plus tests for the validator, the status and the two separation and safety guards.
+- `scripts/replay_feed.py` replays the parity harness's 24 development sessions (roll days, half days, FOMC and others). Every one comes
+  back with exactly the stored values (the feed carries volume as a float, the store as an integer: converting is ingestion's job).
+- `--demo` injects every fault into one session and reports what arrived.
+- Only development data (`data/clean`) is replayed. Fresh data after 2026-12-24 is not.
+
+## Real-time sources
+
+**TradingView webhooks: not built.** Webhooks are technically workable, per TradingView's "How to configure webhook alerts" page:
+- **Request:** POST only, to port 80 or 443, over IPv4.
+- **Allowlist:** four published sender IPs.
+- **Timeout:** 3 seconds for the whole request.
+- **Retries:** only after a 5xx response, and not after a timeout.
+- **Account:** two-factor authentication must be on.
+- **Limit:** an alert that fires more than 15 times in 3 minutes is stopped (one bar a minute is within it).
+
+The terms of use (section 3) are the problem. They license "charts, alerts, webhooks" for "exclusive display-only use", and they prohibit
+"any form of non-display usage". That covers "algorithmic decision-making … or any machine-driven processes that do not involve the direct,
+human-readable display of such data" and "any processing of TradingView's content". Feeding webhook bars into a forecasting model is
+machine processing of that data. Section 12 adds a ban on extracting data by automated means outside official APIs. Using TradingView as
+this scanner's data source would likely breach the terms. A TradingView adapter is therefore on hold until the owner decides otherwise.
+
+**Databento Live.** This is the same vendor as the history, so it gives the best parity. It is a paid service: its price and the exchange's
+licence terms for this use must be checked before anything is bought. Nothing is purchased without the owner's approval.
+
+**No live feed: next-morning shadow.** The daily job already downloads each finished day. Replaying that day through the same pipeline gives
+forecasts that are identical to live ones (the replay parity harness proves it), at no extra cost and with no licence question. It can't show
+anything during the session, and it can't test real-time faults on a real connection: only the Replay feed's injected ones.

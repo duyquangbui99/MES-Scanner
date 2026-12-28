@@ -47,8 +47,8 @@ part is switched on, and what a live version must reproduce.
   -> log every snapshot with the code and model hashes, for later comparison with what happened
 ```
 
-- **Feed.** The history is Databento CME Globex data. A live feed from the same vendor gives the best parity. TradingView webhooks (the original
-  plan) are possible but must first be shown to match Databento bars for price, volume and timestamps on the same days.
+- **Feed.** See `docs/live_shadow.md`. The history is Databento CME Globex data, and a live feed from the same vendor gives the best parity.
+  TradingView webhooks are technically possible, but its terms limit alert and webhook data to display only, which rules out feeding a model.
 - **Recompute vs incremental.** `snapshot()` recomputes every feature from the full stored history (2-3 seconds). That is fine for a 5-minute
   cadence and guarantees parity. An incremental engine is an optimization that must pass the same parity harness before replacing it.
 
