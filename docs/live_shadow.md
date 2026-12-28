@@ -11,7 +11,7 @@ nothing it logs counts toward, or is used by, the pre-registered evaluation.
 | D1 | Feed contract and the Replay feed with injected faults | Done |
 | D2 | Ingestion: validation, dedupe, gaps and backfill, stale detection, contract roll, live bar store | Done |
 | D3-D4 | Forecast log; realized 15/30/60-minute outcomes; next-morning shadow runner | Done |
-| D5 | Local dashboard (127.0.0.1): forecast accuracy, calibration, regime, data freshness, feed health | |
+| D5 | Local dashboard (127.0.0.1): forecasts, intervals, regime, data freshness, feed health, checkpoints; accuracy sealed | Done |
 | D7 | Morning job (network wait, retries, download then shadow, idempotent), launchd schedule, `doctor` | Done |
 
 There is no Discord step: alerts appear on the dashboard.
@@ -118,6 +118,51 @@ extra look at the decisive data, which v3 limits to its two interim looks.
 - `scripts/shadow_day.py --rehearse` runs six development sessions through the loop: FOMC, a roll day, both kinds of half day, the day after
   a holiday session, and an ordinary day. Every logged forecast and outcome equals the research's batch values. On a roll's first day,
   neither the research nor the shadow has a forecast.
+
+## D5: the local dashboard (`scripts/dashboard.py`, `scripts/dashboard.html`, `quant/health.py`)
+
+    uv run python scripts/dashboard.py            # http://127.0.0.1:8765
+    uv run python scripts/dashboard.py --store P  # another shadow log, e.g. a rehearsal on development data
+
+**What it shows**, refreshed every minute:
+- **Banner.** Whether the newest data is a *next-morning replay* (the session replayed from the downloaded file, with when it was
+  computed) or *real-time*.
+- **Market.** The latest front-month price with its bar time and source, and the volatility regime (ATR against its usual level at that
+  time).
+- **Expected range.** The newest forecast of the shown model for the next 15, 30 and 60 minutes, with its 80% interval and how it compares
+  with the usual range at that time. The other frozen models are behind a fold labelled "not validated".
+- **Data freshness and downloads.** The newest bar's age (judged as next-morning or real-time), how far the downloads reach, missing days,
+  the last morning run (attempts, network wait), the schedule, and whether the vendor answers.
+- **Missing candles and data quality.** Holes by status, holes still open, backfilled bars, conflicting copies, rejected bars, and stale
+  episodes.
+- **Shadow scanner health.** Sessions finished and pending, decisions with forecasts and refused (with reasons), and outcomes recorded,
+  as counts by status only.
+- **Checkpoints.** Complete fresh sessions against 60, 125 and 250, the date each would be reached if every exchange session counts, and
+  whether its evaluation has been logged. Evaluation results are never shown.
+- **The session's forecasts.** The shown model's 15/30/60-minute ranges at every decision time, or the refusal reason.
+- **Integrity.** Whether the v3-registered files are unchanged, the model file hashes, and the evaluations logged (names only).
+
+**Sealed.** The page never shows forecast accuracy, calibration, skill, coverage, a realized range, or a forecast next to what happened.
+The only read of the outcomes table anywhere in the status code is a count by status, and a test enforces it.
+
+**Safety.**
+- The server binds 127.0.0.1. The address is fixed in code, not an option.
+- It answers GET only, for the page and `/api/status`.
+- It refuses requests whose Host header isn't the local address, which blocks DNS rebinding.
+- It sends no-store and content-security headers.
+- It is read-only: the shadow log is opened with SQLite's read-only mode.
+- The page is self-contained, with no external scripts or fonts, and contains no trade instruction.
+
+`scripts/doctor.py` now prints the same facts from `quant/health.py`.
+
+**Checks.**
+- `tests/test_dashboard.py` (10 tests) covers:
+  - the server: loopback only, page and status only, foreign Host refused, an error shown rather than a blank page;
+  - the shown forecast equals the logged one, the price comes from the log, the health counts, and the database is read-only;
+  - no outcome or accuracy field anywhere in the page's data;
+  - the page is self-contained with no trade instruction, and checkpoint dates follow the exchange calendar.
+- Manual run on a rehearsal log (development session 2026-03-18): `lsof` shows it listening on 127.0.0.1 only; a foreign Host gets 403.
+  The page's own JavaScript, run on the real status in Node, renders every section without errors.
 
 ## D7: the morning job and the doctor
 

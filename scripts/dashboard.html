@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MES Shadow Scanner</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5d6673; --line: #e2e5ea;
+  --accent: #2b5fd9; --ok: #1f7a4a; --warn: #a15c00; --bad: #b3261e; --replay: #6b4fbb; --live: #1f7a4a;
+  --bar: #dfe4ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111418; --panel: #191d23; --ink: #e6e9ee; --muted: #9aa3af; --line: #2a3039;
+          --accent: #7aa2ff; --ok: #5cc98d; --warn: #e0a24a; --bad: #ff7b72; --replay: #b39dff; --live: #5cc98d; --bar: #2a3039; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+header { padding: 16px 20px 8px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+main { display: grid; gap: 14px; padding: 8px 20px 24px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+section.wide { grid-column: 1 / -1; }
+.banner { margin: 0 20px; padding: 10px 14px; border-radius: 8px; font-weight: 600; }
+.banner.replay { background: color-mix(in srgb, var(--replay) 14%, transparent); color: var(--replay); border: 1px solid var(--replay); }
+.banner.live { background: color-mix(in srgb, var(--live) 14%, transparent); color: var(--live); border: 1px solid var(--live); }
+.banner.none { background: var(--panel); color: var(--muted); border: 1px dashed var(--line); }
+.problems { margin: 10px 20px 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); }
+.problems.clear { border-color: var(--ok); color: var(--ok); }
+.problems ul { margin: 4px 0 0; padding-left: 18px; }
+.big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; }
+td.num, th.num { text-align: right; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; }
+.kv div:nth-child(odd) { color: var(--muted); }
+.progress { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; margin: 4px 0 2px; }
+.progress span { display: block; height: 100%; background: var(--accent); }
+.scroll { max-height: 320px; overflow: auto; }
+.sealed { border-left: 3px solid var(--replay); padding-left: 10px; }
+footer { padding: 0 20px 24px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MES Shadow Scanner</h1>
+  <span class="muted small">research dashboard · local only · read-only</span>
+  <span class="muted small" id="generated"></span>
+</header>
+<div id="banner" class="banner none">Loading…</div>
+<div id="problems" class="problems clear" hidden></div>
+<main>
+  <section>
+    <h2>Market</h2>
+    <div id="market"></div>
+  </section>
+  <section>
+    <h2>Expected range (frozen models)</h2>
+    <div id="forecast"></div>
+  </section>
+  <section>
+    <h2>Evaluation checkpoints (pre-registration v3)</h2>
+    <div id="checkpoints"></div>
+  </section>
+  <section>
+    <h2>Data freshness and downloads</h2>
+    <div id="data"></div>
+  </section>
+  <section>
+    <h2>Missing candles and data quality</h2>
+    <div id="quality"></div>
+  </section>
+  <section>
+    <h2>Shadow scanner health</h2>
+    <div id="shadow"></div>
+  </section>
+  <section class="wide">
+    <h2>Forecasts this session (shown model)</h2>
+    <div id="session" class="scroll"></div>
+  </section>
+  <section class="wide">
+    <h2>Integrity</h2>
+    <div id="integrity"></div>
+  </section>
+</main>
+<footer>
+  Research only. This page describes the market and the scanner's state; it is not a trade instruction and nothing here places orders.
+  Forecast accuracy, calibration and realized outcomes are sealed until pre-registration v3 is judged.
+</footer>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const num = (x, d = 2) => x == null ? "–" : Number(x).toFixed(d);
+const t = s => s ? esc(s.replace("T", " ").slice(0, 16)) : "–";
+const kv = rows => `<div class="kv">${rows.map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("")}</div>`;
+const pill = (cls, text) => `<span class="pill ${cls}">${esc(text)}</span>`;
+const hours = iso => iso ? (Date.now() - new Date(iso).getTime()) / 3.6e6 : null;
+
+function banner(h) {
+  const el = document.getElementById("banner");
+  const f = h.latest && h.latest.forecast, last = h.latest && h.latest.last_decision;
+  const mode = (f || last || {}).mode;
+  if (!mode) { el.className = "banner none"; el.textContent = "No shadow forecasts yet: the first finished fresh session is processed the morning after it closes."; return; }
+  if (mode === "live") { el.className = "banner live"; el.textContent = "REAL-TIME data from the live feed."; return; }
+  el.className = "banner replay";
+  el.textContent = `NEXT-MORNING REPLAY, not real time: session ${f ? f.trading_day : ""} replayed from the downloaded file (computed ${t(f ? f.computed : last.computed)} CT). Prices and forecasts are as of that session.`;
+}
+
+function problems(h) {
+  const el = document.getElementById("problems");
+  el.hidden = false;
+  if (!h.problems || !h.problems.length) { el.className = "problems clear"; el.textContent = "All checks pass."; return; }
+  el.className = "problems";
+  el.innerHTML = `<b>${h.problems.length} item(s) need attention</b><ul>${h.problems.map(p => `<li>${esc(p)}</li>`).join("")}</ul>`;
+}
+
+function market(h) {
+  const p = h.price, f = h.latest && h.latest.forecast;
+  const reg = f ? f.regime : null;
+  const regCls = reg ? {low: "ok", normal: "", high: "warn"}[reg.label] ?? "" : "";
+  document.getElementById("market").innerHTML = (p ? `<div class="big">${num(p.price)}</div>
+      <div class="muted small">${esc(p.contract)} · last bar ${t(p.bar)} CT · from ${esc(p.from)}</div>` : `<div class="muted">No price yet.</div>`)
+    + `<div style="margin-top:10px">` + kv([
+      ["Volatility regime", reg ? `${pill(regCls, reg.label)} ATR ${num(reg.atr_vs_usual)}× its usual for this time` : "–"],
+      ["Regime as of", f ? `${t(f.at)} CT` : "–"],
+    ]) + `</div>`;
+}
+
+function forecast(h) {
+  const f = h.latest && h.latest.forecast, el = document.getElementById("forecast");
+  if (!f) { el.innerHTML = `<div class="muted">No forecast logged yet.</div>`; return; }
+  const rows = f.horizons.map(x => `<tr><td>Next ${x.minutes} min</td><td class="num"><b>${num(x.range)}</b></td>
+      <td class="num">${num(x.low)} – ${num(x.high)}</td><td class="num">${x.vs_usual == null ? "–" : num(x.vs_usual) + "×"}</td></tr>`).join("");
+  const cmp = f.horizons.map(x => `${x.minutes}m: ` + Object.entries(x.research_comparison).map(([m, v]) => `${esc(m)} ${num(v)}`).join(", ")).join("<br>");
+  el.innerHTML = `<div class="muted small">Decision ${t(f.at)} CT · ${esc(f.contract)} · high-low range in points</div>
+    <table><thead><tr><th></th><th class="num">Range</th><th class="num">80% interval</th><th class="num">vs usual</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="small" style="margin-top:8px">Model shown: <b>${esc(f.policy)}</b> <span class="muted">(${esc(f.policy_status)})</span></div>
+    ${f.notes ? `<div class="small warn" style="margin-top:4px">${esc(f.notes)}</div>` : ""}
+    <details class="small" style="margin-top:6px"><summary class="muted">Research comparison (other frozen models, not validated)</summary>${cmp}</details>`;
+}
+
+function checkpoints(h) {
+  const s = h.sessions, el = document.getElementById("checkpoints");
+  if (!s) { el.textContent = "–"; return; }
+  el.innerHTML = `<div class="small muted" style="margin-bottom:8px">Complete fresh sessions: <b>${s.complete}</b>${s.first ? ` (${esc(s.first)} to ${esc(s.last)})` : ""}.
+      A session counts once its RTH is over in the data, at least 90% of its RTH minutes are present, and it is not degraded.</div>`
+    + s.checkpoints.map(c => `<div style="margin-bottom:10px">
+        <div><b>${esc(c.name)}</b> <span class="muted">${c.complete} / ${c.target}</span>
+        ${c.evaluation_logged ? pill("ok", "evaluation logged") : c.reached ? pill("warn", "reached: evaluation not yet run") : `<span class="muted small">expected ${esc(c.expected_date ?? "–")} if every session counts</span>`}</div>
+        <div class="progress"><span style="width:${(100 * c.complete / c.target).toFixed(1)}%"></span></div></div>`).join("")
+    + `<div class="small muted sealed">Results are not shown here. Each evaluation runs once, by its own command, at its checkpoint.</div>`
+    + (Object.keys(s.not_counted).length ? `<div class="small" style="margin-top:8px">Not counted: ${Object.entries(s.not_counted).map(([d, r]) => `${esc(d)} (${esc(r)})`).join(", ")}</div>` : "");
+}
+
+function data(h) {
+  const r = h.last_run, d = h.downloads, s = h.schedule, f = h.latest && h.latest.forecast, p = h.price;
+  const age = p ? hours(p.bar) : null;
+  const replay = !f || f.mode !== "live";
+  const fresh = age == null ? "–" : replay ? `${num(age, 1)} h old <span class="muted">(next-morning replay: expected)</span>`
+                                          : (age * 60 > 2 ? pill("bad", `${num(age * 60, 0)} min old: stale`) : pill("ok", "fresh"));
+  document.getElementById("data").innerHTML = kv([
+    ["Latest bar", p ? `${t(p.bar)} CT` : "–"],
+    ["Age", fresh],
+    ["Downloaded up to", d.covered_until ? `${esc(d.covered_until)} <span class="muted">(exclusive, UTC days)</span>` : "nothing yet"],
+    ["Missing days", d.missing_before_yesterday.length ? pill("bad", d.missing_before_yesterday.join(", ")) : pill("ok", "none")],
+    ["Last morning run", r ? `${r.ok ? pill("ok", "OK") : pill("bad", "failed at " + r.failed)} ${t(r.started)} · ${num(r.age_hours, 1)} h ago` : pill("bad", "none recorded")],
+    ["Download attempts", r && r.download ? `${r.download.attempts}${r.download.error ? ` · <span class="bad">${esc(r.download.error)}</span>` : ""}` : "–"],
+    ["Network wait", r && r.network_wait_s != null ? `${num(r.network_wait_s, 0)} s` : "–"],
+    ["Schedule", s.installed ? `${s.runs_daily_job ? pill("ok", "daily job installed") : pill("bad", "old job")} <span class="muted">6:30, catch-ups 9:30, 13:30, 19:30</span>` : pill("bad", "not installed")],
+    ["Vendor reachable", d.network == null ? "–" : d.network ? pill("ok", "yes") : pill("warn", "no")],
+  ]);
+}
+
+function quality(h) {
+  const sh = h.shadow, el = document.getElementById("quality");
+  if (!sh || !sh.exists) { el.innerHTML = `<div class="muted">No shadow data yet.</div>`; return; }
+  const holes = Object.entries(sh.holes_by_status).map(([k, v]) => `${esc(k)} ${v}`).join(", ") || "none";
+  el.innerHTML = kv([
+    ["Missing minutes", holes],
+    ["Still open", sh.holes_open ? pill("bad", sh.holes_open) : pill("ok", "0")],
+    ["Backfilled bars", sh.backfilled],
+    ["Conflicting copies", sh.conflicts],
+    ["Rejected bars", sh.rejects ? pill("bad", sh.rejects) : pill("ok", "0")],
+    ["Stale episodes", sh.stale_events],
+    ["Gap / backfill events", sh.gap_events],
+    ["Bars stored", Number(sh.bars).toLocaleString()],
+  ]) + `<div class="small muted" style="margin-top:8px">"quiet" = a minute with no trades in the vendor's record; "assumed quiet" = a short overnight hole without a backfill.</div>`;
+}
+
+function shadow(h) {
+  const sh = h.shadow, el = document.getElementById("shadow");
+  if (!sh || !sh.exists) { el.innerHTML = `<div class="muted">The shadow log does not exist yet.</div>`; return; }
+  const out = Object.entries(sh.outcomes_by_status).map(([k, v]) => `${esc(k)} ${v}`).join(", ") || "none yet";
+  const modes = Object.entries(sh.modes).map(([k, v]) => `${esc(k)} ${v}`).join(", ") || "–";
+  el.innerHTML = kv([
+    ["Sessions finished", `${sh.finished.length}${sh.finished.length ? ` <span class="muted">(last ${esc(sh.finished[sh.finished.length - 1])})</span>` : ""}`],
+    ["Sessions pending", sh.pending.length ? pill("warn", sh.pending.join(", ")) : pill("ok", "none")],
+    ["Decisions", `${sh.decisions} · with forecast ${sh.with_forecast} · refused ${sh.refused}`],
+    ["Data source", modes],
+    ["Outcomes recorded", `${out} <span class="muted">(counts only, sealed)</span>`],
+  ]) + (sh.refusals.length ? `<div class="small" style="margin-top:8px">Refused: ${sh.refusals.map(x => `${x.count}× ${esc(x.reason)}`).join("; ")}</div>` : "");
+}
+
+function session(h) {
+  const rows = (h.latest && h.latest.session) || [], el = document.getElementById("session");
+  if (!rows.length) { el.innerHTML = `<div class="muted">No session yet.</div>`; return; }
+  el.innerHTML = `<table><thead><tr><th>Decision (CT)</th><th class="num">15 min</th><th class="num">30 min</th><th class="num">60 min</th><th>Status</th></tr></thead><tbody>`
+    + rows.map(r => `<tr><td>${t(r.at).slice(11)}</td><td class="num">${num(r["15m"])}</td><td class="num">${num(r["30m"])}</td><td class="num">${num(r["60m"])}</td>
+        <td>${r.ready ? pill("ok", "forecast") : `${pill("warn", "refused")} <span class="small">${esc(r.reasons)}</span>`}</td></tr>`).join("")
+    + `</tbody></table><div class="small muted" style="margin-top:6px">Expected high-low range in points from each decision. What actually happened is sealed.</div>`;
+}
+
+function integrity(h) {
+  const i = h.integrity;
+  document.getElementById("integrity").innerHTML = kv([
+    ["Pre-registration v3", i.registered ? (i.changed.length ? pill("bad", "changed: " + i.changed.join(", ")) : pill("ok", `all ${i.files} registered files unchanged`)) : pill("bad", "not registered")],
+    ["Frozen models", Object.entries(i.models || {}).map(([k, v]) => `${esc(k.split("/").pop())} <span class="muted">${esc(v)}</span>`).join(" · ")],
+    ["Evaluations logged", h.sessions.evaluations_logged.length ? esc(h.sessions.evaluations_logged.join(", ")) : "none"],
+  ]);
+}
+
+async function refresh() {
+  try {
+    const h = await (await fetch("/api/status", {cache: "no-store"})).json();
+    document.getElementById("generated").textContent = `updated ${t(h.generated)}`;
+    if (h.error) { problems(h); return; }
+    for (const f of [banner, problems, market, forecast, checkpoints, data, quality, shadow, session, integrity]) {
+      try { f(h); } catch (e) { console.error(f.name, e); }
+    }
+  } catch (e) {
+    const el = document.getElementById("problems");
+    el.hidden = false; el.className = "problems"; el.textContent = `The dashboard server does not answer: ${e}`;
+  }
+}
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body>
+</html>
