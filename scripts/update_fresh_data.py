@@ -2,7 +2,7 @@
 
     uv run python scripts/update_fresh_data.py             # fetch every complete missing day, refresh the vendor's degraded-day list, report
     uv run python scripts/update_fresh_data.py --dry-run   # show what would be fetched and what it would cost; fetch nothing
-    scripts/schedule-fresh-data.sh install                 # run it daily with launchd
+    scripts/schedule-fresh-data.sh install                 # run it daily with launchd (through scripts/daily_job.py)
 
 It never evaluates anything: no outcome, no forecast, no score. When a milestone (60, 125 or 250 sessions) is reached it says which command
 to run; running it stays a deliberate step. Status is written to data/fresh_status.json, output to logs/fresh_data.log when scheduled.
@@ -45,11 +45,11 @@ def tidy(df: pd.DataFrame) -> pd.DataFrame:
     return df[COLUMNS]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--max-cost", type=float, default=1.0, help="refuse to spend more than this many dollars in one run")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     print(f"--- {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} update_fresh_data")
     if fr.overlaps(RAW, ROOT_SYMBOL):
         print(f"REFUSING: raw files overlap and would duplicate bars: {fr.overlaps(RAW, ROOT_SYMBOL)}", file=sys.stderr)

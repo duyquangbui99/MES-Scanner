@@ -12,7 +12,7 @@ nothing it logs counts toward, or is used by, the pre-registered evaluation.
 | D2 | Ingestion: validation, dedupe, gaps and backfill, stale detection, contract roll, live bar store | Done |
 | D3-D4 | Forecast log; realized 15/30/60-minute outcomes; next-morning shadow runner | Done |
 | D5 | Local dashboard (127.0.0.1): forecast accuracy, calibration, regime, data freshness, feed health | |
-| D7 | Runner and a health/hash check | |
+| D7 | Morning job (network wait, retries, download then shadow, idempotent), launchd schedule, `doctor` | Done |
 
 There is no Discord step: alerts appear on the dashboard.
 
@@ -118,6 +118,41 @@ extra look at the decisive data, which v3 limits to its two interim looks.
 - `scripts/shadow_day.py --rehearse` runs six development sessions through the loop: FOMC, a roll day, both kinds of half day, the day after
   a holiday session, and an ordinary day. Every logged forecast and outcome equals the research's batch values. On a roll's first day,
   neither the research nor the shadow has a forecast.
+
+## D7: the morning job and the doctor
+
+**`scripts/daily_job.py`** is what launchd runs, at 6:30 with catch-up runs at 9:30, 13:30 and 19:30 (`scripts/schedule-fresh-data.sh`):
+1. **Wait for the network.** It waits up to 30 minutes for the vendor's host to answer, checking every 15 seconds. The two failed mornings
+   (27 and 28 Dec 2026) were the Mac waking before its network was up.
+2. **Download the missing fresh days** (`scripts/update_fresh_data.py`). It retries after a network error (DNS, connection, timeout, the
+   vendor's server errors) after 1, 5 and 15 minutes. It doesn't retry a refused request such as a bad key, or a refusal by the script
+   itself (files overlap, or the cost is over $1).
+3. **Run the shadow scanner** (`scripts/shadow_day.py`), only if the download succeeded. It processes every finished session it hasn't
+   finished yet, oldest first, so missed mornings are caught up in one run.
+
+The result goes to `data/daily_status.json`, and a lock stops two runs from overlapping. The job is idempotent, so retries and catch-up runs
+never duplicate anything:
+- a day file is written whole or not at all, and only missing days are fetched;
+- a shadow session counts as done only once it has finished (table `shadow_days`). A run interrupted halfway is completed on the next run:
+  decisions already logged are skipped, and the rest and the outcomes are added. The result is identical to an uninterrupted run (tested).
+
+**`scripts/doctor.py`** reads only, and exits 1 if anything needs attention. It checks:
+- the launchd job and its last exit code;
+- the last morning run, and whether any run happened in the last 26 hours;
+- day files: missing days before yesterday, overlapping files, and whether the vendor answers;
+- complete fresh sessions for v3 and why other days don't count, plus exchange sessions with no data at all;
+- evaluations run and milestones reached;
+- whether every v3-registered file is unchanged;
+- the shadow log: sessions finished and pending, refused decisions and their reasons, outcomes by status, conflicts, rejects and open holes.
+
+The doctor shows counts only; it never shows accuracy.
+
+**Checks.**
+- `tests/test_daily_job.py` (7 tests) covers: the network wait, retries for network errors only, the shadow running only after a successful
+  download, a refusing or crashing shadow being recorded, the lock, two missed sessions run in order while a still-running session waits,
+  and an interrupted run being completed without duplicates.
+- First run through launchd, 28 Dec 2026: it recovered the two days the failed mornings had missed (cost $0.00). No session was complete
+  yet, so the shadow had nothing to run, and the doctor reported no problems.
 
 ## Real-time sources
 

@@ -1,11 +1,12 @@
 """Next-morning shadow (D3-D4): replay each finished fresh session from the daily download through the shadow scanner, log a forecast at
 every 5-minute close, and log the outcomes. Buys nothing: it reads the day files scripts/update_fresh_data.py already downloaded.
 
-    uv run python scripts/shadow_day.py               # every finished fresh session not yet in the shadow log
+    uv run python scripts/shadow_day.py               # every finished fresh session the shadow log has not finished, oldest first
     uv run python scripts/shadow_day.py --rehearse    # the same loop on six development sessions, checked against the research's batch values
 
 The log is data/live/shadow.sqlite, apart from the pre-registration. Only counts are printed: forecast accuracy on fresh sessions stays sealed
-until pre-registration v3 is judged (docs/live_shadow.md). Refuses to run if a file registered by pre-registration v3 has changed.
+until pre-registration v3 is judged (docs/live_shadow.md). Refuses to run if a file registered by pre-registration v3 has changed. Safe to
+run again at any time: a finished session is skipped, and one left unfinished by an interrupted run is completed without duplicating anything.
 Research only: no orders, no BUY or SELL.
 """
 
@@ -30,7 +31,7 @@ from live.feeds import ReplayFeed  # noqa: E402
 from live.forecasts import ForecastLog, RunInfo  # noqa: E402
 from live.ingest import FrameBackfill, Ingestor  # noqa: E402
 from live.outcomes import table as outcome_table  # noqa: E402
-from live.shadow import run_session  # noqa: E402
+from live.shadow import finished_days, run_session  # noqa: E402
 from live.store import Store  # noqa: E402
 from quant import config as qc  # noqa: E402
 from quant import data as qd  # noqa: E402
@@ -73,20 +74,32 @@ def run_day(store: Store, bars: pd.DataFrame, raw: pd.DataFrame, raw_day: pd.Ser
     return ing, log, counts
 
 
-def fresh(cfg, models, info: RunInfo, degraded: set) -> None:
-    raw = qd.load_raw(ROOT / "data" / "raw", "MES")
-    bars = qd.flag_degraded(qd.continuous(raw, "MES", qd.DEFAULT_ROLL["MES"])[0], degraded)
-    t = pr.sessions_table(bars)
-    store = Store(STORE)
-    log = ForecastLog(store)
-    done = set(log.decisions()["trading_day"])
-    todo = [d for d in t.index[t["over"]] if str(d.date()) not in done]
-    print(f"finished fresh sessions: {int(t['over'].sum()) if len(t) else 0}; already in the shadow log: {len(done)}; to run: {len(todo)}")
+def pending(store: Store, table: pd.DataFrame) -> list[pd.Timestamp]:
+    """Fresh sessions that are over in the data and that the shadow log has not finished, oldest first."""
+    done = finished_days(store)
+    return [d for d in table.index[table["over"]] if str(d.date()) not in done] if len(table) else []
+
+
+def run_pending(store: Store, bars: pd.DataFrame, raw: pd.DataFrame, table: pd.DataFrame, degraded: set, cfg, models, info: RunInfo) -> list:
     raw_day = pd.Series(qd.trading_day(raw.index), index=raw.index)
-    for day in todo:
+    out = []
+    for day in pending(store, table):
         t0 = time.perf_counter()
         _, _, counts = run_day(store, bars, raw, raw_day, day, degraded, cfg, models, info)
         print(f"{day.date()}: decisions {counts['decisions']}, outcomes {counts['outcomes']}  ({time.perf_counter() - t0:.0f}s)")
+        out.append((day, counts))
+    return out
+
+
+def fresh(cfg, models, info: RunInfo, degraded: set) -> None:
+    raw = qd.load_raw(ROOT / "data" / "raw", "MES")
+    bars = qd.flag_degraded(qd.continuous(raw, "MES", qd.DEFAULT_ROLL["MES"])[0], degraded)
+    table = pr.sessions_table(bars)
+    store = Store(STORE)
+    todo = pending(store, table)
+    print(f"finished fresh sessions: {int(table['over'].sum()) if len(table) else 0}; finished in the shadow log: {len(finished_days(store))}; "
+          f"to run: {len(todo)}")
+    run_pending(store, bars, raw, table, degraded, cfg, models, info)
 
 
 def rehearse(cfg, models, degraded: set) -> int:
@@ -119,10 +132,10 @@ def rehearse(cfg, models, degraded: set) -> int:
     return 1 if bad else 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rehearse", action="store_true")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     models_sha, code = checks()
     cfg = qc.load(ROOT / "config" / "baseline_points.yaml")
     models = sc.load_models()

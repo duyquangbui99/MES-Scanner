@@ -3,11 +3,15 @@
 The same loop serves the live mode and the next-morning mode (the day's downloaded bars replayed through the Replay feed, with the download
 itself as the backfill source, so a minute missing from it is a minute without trades). A decision at `at` is made `wait` after `at`, once
 the bar before it has had time to arrive: if the ingestor says the data is not ready, the decision is logged with the reasons and no forecast.
+
+A session counts as done only when `run_session` has finished it (table `shadow_days`). A run that stops halfway (a crash, a power cut) leaves
+the day unfinished; running it again skips the decisions already logged, logs the rest and the outcomes, and only then marks it finished.
 Research only: nothing here can send an order.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -16,8 +20,24 @@ from live.feeds.base import MINUTE, Bar, Feed
 from live.forecasts import ForecastLog, RunInfo, decision_times
 from live.ingest import Ingestor
 from live.outcomes import update as update_outcomes
-from live.store import ns
+from live.store import Store, ns
 from quant import scanner as sc
+
+DAYS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shadow_days (trading_day TEXT PRIMARY KEY, finished INTEGER, decisions TEXT, outcomes TEXT, mode TEXT);
+"""
+
+
+def finished_days(store: Store) -> set[str]:
+    store.db.executescript(DAYS_SCHEMA)
+    return {d for (d,) in store.db.execute("SELECT trading_day FROM shadow_days")}
+
+
+def mark_finished(store: Store, day: pd.Timestamp, counts: dict, mode: str) -> None:
+    store.db.executescript(DAYS_SCHEMA)
+    store.db.execute("INSERT OR IGNORE INTO shadow_days VALUES (?, ?, ?, ?, ?)", (str(day.date()), ns(pd.Timestamp.now(tz="UTC")),
+                                                                                 json.dumps(counts["decisions"]), json.dumps(counts["outcomes"]), mode))
+    store.commit()
 
 
 def decide(ing: Ingestor, log: ForecastLog, at: pd.Timestamp, now: pd.Timestamp, cfg, models: dict, info: RunInfo) -> str:
@@ -58,5 +78,6 @@ async def run_session(feed: Feed, ing: Ingestor, log: ForecastLog, day: pd.Times
     if end is not None:
         ing.check(end)
     outcomes = update_outcomes(ing, cfg, events, end) if end is not None else {}
-    ing.store.commit()
-    return {"decisions": counts, "outcomes": outcomes}
+    out = {"decisions": counts, "outcomes": outcomes}
+    mark_finished(ing.store, day, out, info.mode)
+    return out

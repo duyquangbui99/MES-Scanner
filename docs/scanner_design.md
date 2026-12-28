@@ -79,7 +79,8 @@ values on all 1,779 development days and a bit-identical feature frame, so the v
 
 ## Fresh data for pre-registration v3 (running)
 
-`scripts/update_fresh_data.py`, scheduled daily at 6:30 by `scripts/schedule-fresh-data.sh` (launchd), downloads each complete UTC day of MES
+`scripts/update_fresh_data.py`, run each morning by `scripts/daily_job.py` (launchd, `scripts/schedule-fresh-data.sh`: 6:30 plus catch-up
+runs, waiting for the network and retrying network errors; see `docs/live_shadow.md`), downloads each complete UTC day of MES
 bars after 2026-12-24 as its own file in `data/raw` (it refuses if any files would overlap), refreshes the vendor's degraded-day list, and writes
 the count of complete fresh sessions to `data/fresh_status.json`, with the reason each other day does not count (`quant/prereg.py`: the
 session's RTH is over in the data, at least 90% of its RTH minutes are present, and it is not degraded; the evaluator uses the same function).
